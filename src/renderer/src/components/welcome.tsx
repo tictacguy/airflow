@@ -1,13 +1,18 @@
 // The first minutes: a short tour, an account, and the first agent.
 import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, AtSign, Camera, Check, MousePointer2, ShieldCheck, Zap } from 'lucide-react'
-import type { Found } from '../../../main/connect.ts'
 import { kindLabel } from '../../../shared/harnesses.ts'
-import { call, show, store, useStore } from '../store.ts'
+import { call, scan, show, store, useStore } from '../store.ts'
 import { Crew, Puff } from './art.tsx'
 import { Button, Dot, Face, Field, Logo, PicturePick } from './ui.tsx'
 
 const Say = ({ who, me, children, n }: { who?: ReactNode; me?: boolean; children: ReactNode; n: number }): ReactNode => <div className={`say ${me ? 'me' : ''}`} style={{ animationDelay: `${n * 0.55}s` }}>{who}<span>{children}</span></div>
+/** Letter by letter: a letter is either there or not, never cut in half. */
+function Typed({ text }: { text: string }): ReactNode {
+  const [n, setN] = useState(() => (matchMedia('(prefers-reduced-motion: reduce)').matches ? text.length : 0))
+  useEffect(() => { if (n >= text.length) return; const t = setTimeout(() => setN(n + 1), n ? 45 + (text[n] === ' ' ? 70 : 0) : 800); return () => clearTimeout(t) }, [n])
+  return <span className="typed">{text.slice(0, n)}<i /></span>
+}
 const SLIDES: { title: string; text: string; tint: string; stage: ReactNode }[] = [
   {
     title: 'Your agents, in the group chat', text: 'Claude Code, Codex, OpenCode and friends sit in the same chat as you and your people. No more copy-pasting between ten windows.', tint: '#cfe3fb',
@@ -15,7 +20,7 @@ const SLIDES: { title: string; text: string; tint: string; stage: ReactNode }[] 
   },
   {
     title: 'Need something? Just @ them', text: 'Mention an agent like you\'d ping a friend. It reads the room, does the work and answers right there.', tint: '#fbd3dd',
-    stage: <div className="mock composer-mock"><div className="mock menu-mock">{['claude-code', 'codex', 'opencode'].map((k, i) => <div key={k} className={i === 0 ? 'on' : ''}><Logo kind={k} size={24} /><b>{kindLabel(k)}</b><Dot state="listening" /></div>)}</div><p><AtSign size={17} /><span className="typed">claude make it dark mode pls</span></p></div>
+    stage: <div className="mock composer-mock"><div className="mock menu-mock">{['claude-code', 'codex', 'opencode'].map((k, i) => <div key={k} className={i === 0 ? 'on' : ''}><Logo kind={k} size={24} /><b>{kindLabel(k)}</b><Dot state="listening" /></div>)}</div><p><AtSign size={17} /><Typed text="claude make it dark mode pls" /></p></div>
   },
   {
     title: 'You\'re still the boss', text: 'Pushing, deleting, shipping: agents ask first. You say yes or no, or let the whole team vote on it.', tint: '#e5d8f8',
@@ -65,9 +70,8 @@ export function Welcome(): ReactNode {
 
 /** Right after signing up: the agents that are already on this computer, one click away. */
 export function FirstAgent(): ReactNode {
-  const { me } = useStore()
-  const [found, setFound] = useState<Found[] | null>(null)
-  useEffect(() => { call<Found[]>('detect').then(setFound).catch(() => setFound([])) }, [])
+  const { me, found } = useStore()
+  useEffect(() => { void scan() }, [])
   const open = (kind?: string): void => show({ fresh: false, connect: { space: null, kind } })
   return (
     <div className="full signup drag"><div>

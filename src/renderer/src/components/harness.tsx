@@ -1,15 +1,28 @@
 import { lazy, Suspense, useState, type ReactNode } from 'react'
-import { ChevronRight, GitBranch, PanelRightClose, Plug, Plus, Settings2 } from 'lucide-react'
+import { ChevronRight, FolderOpen, GitBranch, PanelRightClose, Plug, Plus, Settings2, Sun } from 'lucide-react'
 import type { HarnessLive } from '../../../shared/events.ts'
 import { inChannel, type Harness, type SpaceState } from '../../../shared/reducer.ts'
-import { enforces, kindLabel } from '../../../shared/harnesses.ts'
-import { act, agentsOf, call, compact, isMine, liveOf, nameIn, setPref, show, teamsOf, useStore } from '../store.ts'
+import { enforces, HELLO, kindLabel } from '../../../shared/harnesses.ts'
+import { act, agentsOf, call, compact, folderName, isMine, liveOf, moodOf, nameIn, setPref, show, store, teamsOf, toast, useStore } from '../store.ts'
 import { Crew, Scene } from './art.tsx'
-import { Button, CodeBox, Dialog, Dot, Empty, Logo, STATE_LABEL, Switch } from './ui.tsx'
+import { Button, CodeBox, Dialog, Dot, Empty, Logo, Switch } from './ui.tsx'
 
 const Attach = lazy(() => import('./connect.tsx').then((m) => ({ default: m.Attach })))
 const Guide = lazy(() => import('./connect.tsx').then((m) => ({ default: m.Guide })))
-const StartButton = lazy(() => import('./connect.tsx').then((m) => ({ default: m.StartButton })))
+const SoundCheck = lazy(() => import('./connect.tsx').then((m) => ({ default: m.SoundCheck })))
+
+/** Opens the agent in its own terminal. Those that Airflow cannot open get their first message copied instead. */
+export async function wake(id: string, kind: string): Promise<void> {
+  const label = kindLabel(kind) === 'Harness' ? 'your agent' : kindLabel(kind)
+  if (store.found?.find((f) => f.kind === kind)?.starts) {
+    const pasted = await call<boolean>('startHarness', id)
+    toast(pasted ? 'Hello message copied. Paste it in there and hit Enter' : `Opening ${label}. Give it a few seconds`)
+  } else { await navigator.clipboard.writeText(HELLO); toast(`Copied! Open ${label} and paste it in`) }
+}
+export const WakeButton = ({ id, kind, main, small }: { id: string; kind: string; main?: boolean; small?: boolean }): ReactNode => {
+  const { found } = useStore()
+  return <Button kind={`${main ? 'primary' : ''} ${small ? 'small' : ''}`} run={() => wake(id, kind)}><Sun size={14} />{found?.find((f) => f.kind === kind)?.starts ? 'Wake it up' : 'Copy its wake-up message'}</Button>
+}
 
 export function Meter({ label, used, resetsAt }: { label: string; used: number; resetsAt?: number | null }): ReactNode {
   const left = Math.max(0, Math.round(100 - used))
@@ -22,20 +35,21 @@ export function HarnessCard({ s, h, full, onEdit }: { s: SpaceState | null; h: {
   const l: HarnessLive | null = liveOf(h.id)
   const [diff, setDiff] = useState<{ path: string; text: string } | null>(null)
   const mine = isMine(h.owner)
-  const state = l?.state ?? 'offline'
+  const { state, label, hint } = moodOf(h.id), dir = mine ? store.me!.harnesses.find((x) => x.id === h.id)?.dir : null
   const add = l?.files.reduce((n, f) => n + f.add, 0) ?? 0, del = l?.files.reduce((n, f) => n + f.del, 0) ?? 0
   const files = l?.files.slice(0, full ? 40 : 5) ?? []
   const tasks = s ? Object.values(s.tasks).filter((t) => t.assignee === h.id && t.column === 'doing') : []
   return (
     <section className={`hcard ${state}`}>
-      <header><Logo kind={h.kind} size={34} /><div><b>{h.name}</b><small>{kindLabel(h.kind)}{s && !mine && `, with ${nameIn(s, h.owner)}`}</small></div><span className={`state ${state}`}><Dot state={state} />{STATE_LABEL[state]}</span>
+      <header><Logo kind={h.kind} size={34} /><div><b>{h.name}</b><small title={dir ?? undefined}>{dir ? `in ${folderName(dir)}` : kindLabel(h.kind)}{s && !mine && `, with ${nameIn(s, h.owner)}`}</small></div><span className={`state ${state}`} title={hint}><Dot state={state} />{label}</span>
         {onEdit && <button className="icon" aria-label={`Settings for ${h.name}`} title="Settings" onClick={onEdit}><Settings2 size={16} /></button>}</header>
       {l?.text && state !== 'offline' && <p className="now">{l.text}</p>}
+      {mine && state === 'offline' && <div className="wake"><p>{hint}</p><WakeButton id={h.id} kind={h.kind} main /></div>}
       {tasks.map((t) => <div className="mini-task" key={t.id}><span>{t.title}</span><em>{t.progress}%</em><i><b style={{ width: `${t.progress}%` }} /></i></div>)}
       {l?.branch && <div className="tree"><GitBranch size={14} /><span title={l.branch}>{l.branch}</span>{l.files.length > 0 ? <em>{l.files.length} {l.files.length === 1 ? 'file' : 'files'} <b className="add">+{add}</b> <b className="del">-{del}</b></em> : <em>all clean</em>}</div>}
       {files.length > 0 && <ul className="changes">{files.map((f) => <li key={f.path}><button disabled={!mine} aria-label={`Show changes in ${f.path}`} title={f.path} onClick={() => void act(call<string>('diff', h.id, f.path)).then((text) => { if (text !== undefined) setDiff({ path: f.path, text }) })}><i className={'st ' + (f.status === '??' || f.status.includes('A') ? 'a' : f.status.includes('D') ? 'd' : 'm')}>{f.status === '??' ? 'A' : f.status[0]}</i><Path path={f.path} /><em><b className="add">+{f.add}</b> <b className="del">-{f.del}</b></em></button></li>)}{l!.files.length > files.length && <li className="rest">and {l!.files.length - files.length} more</li>}</ul>}
       {l?.usage && <div className="usage">{l.usage.limits.map((x) => <Meter key={x.label} {...x} label={x.label} />)}{l.usage.context !== null && <Meter label="memory" used={l.usage.context} />}<small>{[l.usage.model, l.usage.tokens > 0 && `${compact(l.usage.tokens)} tokens so far`].filter(Boolean).join(', ')}</small></div>}
-      {diff && <Dialog title={diff.path.split('/').at(-1)!} size="wide" onClose={() => setDiff(null)}><p className="muted cut-line" title={diff.path}>{diff.path}</p><CodeBox text={diff.text} limit={26}><span className="diff">{diff.text.split('\n').slice(0, 3000).map((x, i) => <span key={i} className={/^(\+\+\+|---|diff|index|new file)/.test(x) ? 'info' : x[0] === '+' ? 'add' : x[0] === '-' ? 'del' : x[0] === '@' ? 'hunk' : ''}>{x + '\n'}</span>)}</span></CodeBox></Dialog>}
+      {diff && <Dialog title={diff.path.split('/').at(-1)!} size="wide" onClose={() => setDiff(null)}><div className="pathline"><p className="muted cut-line" title={diff.path}>{diff.path}</p><Button kind="small" run={() => call('reveal', h.id, diff.path)}><FolderOpen size={14} />Show in folder</Button></div><CodeBox text={diff.text} limit={26}><span className="diff">{diff.text.split('\n').slice(0, 3000).map((x, i) => <span key={i} className={/^(\+\+\+|---|diff|index|new file)/.test(x) ? 'info' : x[0] === '+' ? 'add' : x[0] === '-' ? 'del' : x[0] === '@' ? 'hunk' : ''}>{x + '\n'}</span>)}</span></CodeBox></Dialog>}
     </section>
   )
 }
@@ -79,11 +93,14 @@ export function MyHarnesses(): ReactNode {
 function Manage({ id, onClose }: { id: string; onClose: () => void }): ReactNode {
   const { me } = useStore()
   const h = me!.harnesses.find((x) => x.id === id)!
-  const [guide, setGuide] = useState(false), [sure, setSure] = useState(false)
+  const [guide, setGuide] = useState(false), [sure, setSure] = useState(false), [testing, setTesting] = useState(false)
+  const mood = moodOf(h.id), team = teamsOf().find((s) => s.harnesses[h.id]?.active)
   return (
     <Dialog size="steps" title={<span className="titled"><Logo kind={h.kind} size={24} />{h.name}</span>} onClose={onClose} foot={sure ? <><span className="muted">It leaves every team. Its messages stay.</span><span className="grow" /><button className="button" onClick={() => setSure(false)}>Never mind</button><Button kind="danger" run={() => call('deleteHarness', h.id).then(onClose)}>Yes, unplug</Button></> : <button className="button danger" onClick={() => setSure(true)}>Unplug for good</button>}>
       <Suspense>
-        <div className="launch"><Logo kind={h.kind} size={44} /><div><b>{STATE_LABEL[liveOf(h.id)?.state ?? 'offline']}</b><p className="cut-line" title={h.dir ?? undefined}>{h.dir ?? 'No project folder'}</p></div>{h.auto && <StartButton id={h.id} kind={h.kind} />}</div>
+        <div className="launch"><Logo kind={h.kind} size={44} /><div><b>{mood.label}</b><p>{mood.hint}</p></div>{mood.state === 'offline' || mood.state === 'idle' ? <WakeButton id={h.id} kind={h.kind} main /> : team && !testing && <button className="button primary" onClick={() => setTesting(true)}>Test it</button>}</div>
+        {testing && team && <SoundCheck s={team} id={h.id} />}
+        {h.dir && <div className="pathline"><p className="muted cut-line" title={h.dir}>{h.dir}</p><Button kind="small" run={() => call('reveal', h.id, null)}><FolderOpen size={14} />Show in folder</Button></div>}
         <h3>Teams it works in</h3>
         <div className="people">{teamsOf().map((s) => <SpaceRow key={s.id} s={s} id={h.id} />)}</div>
         {enforces(h.kind) && <Switch on={h.strict} onChange={(on) => void act(call('strict', h.id, on))} label="Pause it when Airflow is closed" hint="No Airflow, no permission checks: it stops until you open the app again." />}

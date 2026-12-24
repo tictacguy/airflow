@@ -4,10 +4,10 @@ import type { SpaceState } from '../../../shared/reducer.ts'
 import type { HarnessLive } from '../../../shared/events.ts'
 import { act, call, isMine, store, toast } from '../store.ts'
 
-const logos = import.meta.glob<string>('../assets/harness/*.svg', { eager: true, query: '?url', import: 'default' })
+const logos = import.meta.glob<string>('../assets/harness/*.webp', { eager: true, query: '?url', import: 'default' })
 export const Logo = ({ kind, size = 28 }: { kind: string; size?: number }): ReactNode => {
-  const src = logos[`../assets/harness/${kind}.svg`]
-  return <span className="logo" style={{ width: size, height: size, borderRadius: size * 0.28, fontSize: size * 0.42 }}>{src ? <img src={src} alt="" width={size} height={size} loading="lazy" decoding="async" draggable={false} /> : <b>{kind.slice(0, 1).toUpperCase()}</b>}</span>
+  const src = logos[`../assets/harness/${kind}.webp`]
+  return <span className="logo" style={{ width: size, height: size, borderRadius: size * 0.28, fontSize: size * 0.42 }}>{src ? <img src={src} alt="" width={size} height={size} decoding="async" draggable={false} /> : <b>{kind.slice(0, 1).toUpperCase()}</b>}</span>
 }
 
 const TINTS = ['#f6c9c9', '#c9dcf6', '#f8dfae', '#cfe8cf', '#dccff3', '#f7cfe3', '#c8e9ea', '#f5d3b8']
@@ -50,10 +50,10 @@ export function TeamMark({ name, id, avatar, size = 30 }: { name: string; id: st
   return <span className="mark" style={{ ...box, background: color, fontSize: size * 0.42 }}>{[...name.trim()].slice(0, 1).join('').toUpperCase()}</span>
 }
 export const AppMark = ({ size = 28 }: { size?: number }): ReactNode => (
-  <svg viewBox="0 0 32 32" width={size} height={size} aria-hidden><path fill="currentColor" d="M9 4h14a7 7 0 0 1 7 7v7a7 7 0 0 1-7 7h-8l-6.4 4.6A1 1 0 0 1 7 28.8V25a7 7 0 0 1-5-7v-7a7 7 0 0 1 7-7Z" /><path className="cut" fill="none" strokeWidth="2.6" strokeLinecap="round" d="M8 11.4h10.2a2.2 2.2 0 1 0-2-3M8 16h14.4M8 20.4h7.6" /></svg>
+  <svg className="appmark" viewBox="0 0 115 80" width={size} height={(size * 80) / 115} aria-hidden><path fill="var(--accent)" d="M30 72C15 72 6 63 6 51c0-11 8-19 19-20C28 17 40 8 55 8c16 0 28 10 31 24 13 0 23 8 23 20s-10 20-24 20Z" /><g fill="#fff"><circle cx="43" cy="42" r="4.500" /><circle cx="70" cy="42" r="4.500" /><path stroke="#fff" strokeWidth="2.500" strokeLinejoin="round" d="M49 50q7.500 10 15 0Z" /></g></svg>
 )
+export const GitHubMark = ({ size = 16 }: { size?: number }): ReactNode => <svg viewBox="0 0 16 16" width={size} height={size} aria-hidden><path fill="currentColor" d="M8 0a8 8 0 0 0-2.500 15.600c.4.1.5-.2.5-.4v-1.500c-2.200.5-2.700-.9-2.700-.9-.4-.9-.9-1.200-.9-1.200-.7-.5.1-.5.1-.5.8.1 1.200.8 1.200.8.7 1.200 1.900.9 2.300.7.1-.5.3-.9.5-1.100-1.800-.2-3.600-.9-3.600-4 0-.9.3-1.600.8-2.100-.1-.2-.4-1 .1-2.100 0 0 .7-.2 2.200.8a7.700 7.700 0 0 1 4 0c1.500-1 2.200-.8 2.200-.8.4 1.100.2 1.900.1 2.100.5.6.8 1.300.8 2.100 0 3.100-1.900 3.700-3.700 3.900.3.300.6.800.6 1.500v2.200c0 .2.100.5.6.4A8 8 0 0 0 8 0Z" /></svg>
 
-export const STATE_LABEL: Record<HarnessLive['state'], string> = { offline: 'Away', idle: 'Chilling', listening: 'All ears', working: 'Cooking', waiting: 'Needs you' }
 export const Dot = ({ state }: { state: HarnessLive['state'] | 'pending' | 'done' }): ReactNode => (
   <svg className={`dot ${state}`} viewBox="0 0 14 14" width="14" height="14" role="img" aria-label={state}>
     {state === 'offline' ? <circle cx="7" cy="7" r="5.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeDasharray="1.6 1.9" />

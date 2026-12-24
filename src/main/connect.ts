@@ -2,14 +2,15 @@
 // It only adds or removes Airflow's entry: comments, order and everything else in the file stay as they are.
 import { execFile } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, delimiter, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join, relative, resolve } from 'node:path'
 import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser'
 import { parseDocument } from 'yaml'
 import { HELLO, claudeHooks, entryFor } from '../shared/harnesses.ts'
 import type { LocalHarness } from './vault.ts'
 
 export interface Machine { home: string; platform: NodeJS.Platform; env: NodeJS.ProcessEnv; /** Where backups and start scripts go. */ data: string }
-export interface Found { kind: string; auto: boolean; needsFolder: boolean; starts: boolean }
+/** `folder` says if it can be set up for one project only: that is what allows several of the same kind. */
+export interface Found { kind: string; auto: boolean; folder: 'must' | 'can' | 'no'; starts: boolean }
 type Path = (string | number)[]
 
 // --- finding things on this computer -----------------------------------------
@@ -34,6 +35,8 @@ interface Way {
   traces: (m: Machine) => string[]
   /** The files to edit. Only those of an installed variant are returned. */
   files?: (m: Machine) => string[]
+  /** Its settings for one project, when it reads them from there. The first one that exists is used. */
+  project?: string[]
   /** How to open it with a first message. Without it, the message goes to the clipboard. */
   args?: (hello: string) => string[]
 }
@@ -45,23 +48,23 @@ const extension = (id: string, file: string) => (m: Machine): string[] =>
 
 export const WAYS: Record<string, Way> = {
   'claude-code': { bin: 'claude', traces: () => [], args: (t) => [t] },
-  codex: { bin: 'codex', traces: inHome('.codex'), files: inHome('.codex/config.toml'), args: (t) => [t] },
-  opencode: { bin: 'opencode', traces: inHome('.config/opencode'), files: (m) => firstExisting(inHome('.config/opencode/opencode.json', '.config/opencode/opencode.jsonc')(m)), args: (t) => ['--prompt', t] },
+  codex: { bin: 'codex', traces: inHome('.codex'), files: inHome('.codex/config.toml'), project: ['.codex/config.toml'], args: (t) => [t] },
+  opencode: { bin: 'opencode', traces: inHome('.config/opencode'), files: (m) => firstExisting(inHome('.config/opencode/opencode.json', '.config/opencode/opencode.jsonc')(m)), project: ['.opencode/opencode.json', '.opencode/opencode.jsonc'], args: (t) => ['--prompt', t] },
   'hermes-agent': { bin: 'hermes', traces: inHome('.hermes/config.yaml'), files: inHome('.hermes/config.yaml'), args: (t) => ['chat', '-q', t] },
   goose: { bin: 'goose', traces: inHome('.config/goose'), files: (m) => [windows(m) ? join(appData(m), 'Block/goose/config/config.yaml') : join(m.home, '.config/goose/config.yaml')], args: (t) => ['run', '-s', '-t', t] },
-  cursor: { traces: inHome('.cursor'), files: inHome('.cursor/mcp.json') },
+  cursor: { traces: inHome('.cursor'), files: inHome('.cursor/mcp.json'), project: ['.cursor/mcp.json'] },
   windsurf: { traces: inHome('.codeium/windsurf'), files: inHome('.codeium/windsurf/mcp_config.json') },
   zed: { traces: (m) => [windows(m) ? join(appData(m), 'Zed') : join(m.home, '.config/zed')], files: (m) => [windows(m) ? join(appData(m), 'Zed/settings.json') : join(m.home, '.config/zed/settings.json')] },
   cline: { bin: 'cline', traces: (m) => [...extension('saoudrizwan.claude-dev', '')(m).map(dirname), join(m.home, '.cline')], files: (m) => [...extension('saoudrizwan.claude-dev', 'cline_mcp_settings.json')(m), ...(existsSync(join(m.home, '.cline')) ? inHome('.cline/data/settings/cline_mcp_settings.json')(m) : [])] },
-  'roo-code': { traces: (m) => extension('rooveterinaryinc.roo-cline', '')(m).map(dirname), files: extension('rooveterinaryinc.roo-cline', 'mcp_settings.json') },
+  'roo-code': { traces: (m) => extension('rooveterinaryinc.roo-cline', '')(m).map(dirname), files: extension('rooveterinaryinc.roo-cline', 'mcp_settings.json'), project: ['.roo/mcp.json'] },
   'kilo-code': { traces: (m) => extension('kilocode.kilo-code', '')(m).map(dirname), files: extension('kilocode.kilo-code', 'mcp_settings.json') },
   continue: { traces: inHome('.continue'), files: inHome('.continue/mcpServers/airflow.yaml') },
   crush: { bin: 'crush', traces: inHome('.config/crush'), files: inHome('.config/crush/crush.json') },
-  'qwen-code': { bin: 'qwen', traces: inHome('.qwen'), files: inHome('.qwen/settings.json') },
+  'qwen-code': { bin: 'qwen', traces: inHome('.qwen'), files: inHome('.qwen/settings.json'), project: ['.qwen/settings.json'] },
   'kimi-cli': { bin: 'kimi', traces: inHome('.kimi'), files: inHome('.kimi/mcp.json') }
 }
 const present = (m: Machine, w: Way): boolean => !!(w.bin && which(m, w.bin)) || w.traces(m).some(existsSync)
-export const detect = (m: Machine): Found[] => Object.entries(WAYS).filter(([, w]) => present(m, w)).map(([kind, w]) => ({ kind, auto: kind === 'claude-code' || w.files!(m).length > 0, needsFolder: kind === 'claude-code', starts: !!(w.bin && which(m, w.bin)) }))
+export const detect = (m: Machine): Found[] => Object.entries(WAYS).filter(([, w]) => present(m, w)).map(([kind, w]) => ({ kind, auto: kind === 'claude-code' || w.files!(m).length > 0, folder: kind === 'claude-code' ? 'must' : w.project ? 'can' : 'no', starts: !!(w.bin && which(m, w.bin)) }))
 
 // --- editing files -----------------------------------------------------------
 
@@ -123,11 +126,12 @@ function run(m: Machine, bin: string, args: string[], cwd: string): Promise<void
   const cmd = bin.endsWith('.cmd')
   return new Promise((ok, no) => execFile(cmd ? `"${bin}"` : bin, cmd ? args.map((a) => `"${a}"`) : args, { cwd, timeout: 30_000, env: m.env, shell: cmd, windowsHide: true }, (e, _out, err) => (e ? no(new Error((err || e.message).trim().split('\n')[0])) : ok())))
 }
+const CLAUDE_FILE = '.claude/settings.local.json'
 type HookEntry = { hooks?: { url?: string }[] }
 const isOurs = (h: HookEntry): boolean => !!h.hooks?.some((x) => /^http:\/\/127\.0\.0\.1:\d+\/hook$/.test(x.url ?? ''))
 const isOurLine = (s: any): boolean => /127\.0\.0\.1:\d+\/statusline/.test(s?.command ?? '')
 function claudeFile(m: Machine, dir: string, base: string, token: string, strict: boolean, on: boolean): void {
-  const file = join(dir, '.claude/settings.local.json')
+  const file = join(dir, CLAUDE_FILE)
   if (!on && !existsSync(file)) return
   let { text, data } = readJson(m, file)
   for (const [event, ours] of Object.entries(claudeHooks(base, token, strict))) {
@@ -141,20 +145,46 @@ function claudeFile(m: Machine, dir: string, base: string, token: string, strict
   if (on && !taken && !windows(m)) text = setJson(text, ['statusLine'], { type: 'command', command: `curl -s -m 2 -H 'Authorization: Bearer ${token}' --data-binary @- ${base}/statusline` })
   if (!on && isOurLine(data.statusLine)) text = setJson(text, ['statusLine'], undefined)
   write(m, file, text)
-  if (on) keepOutOfGit(dir)
 }
-/** The file holds a token, so it must never be committed. This list is local to the clone. */
-function keepOutOfGit(dir: string): void {
-  const git = join(dir, '.git')
-  if (!existsSync(git) || !statSync(git).isDirectory()) return
-  const file = join(git, 'info/exclude'), line = '.claude/settings.local.json', text = read(file)
+/** The file holds a private key, so it must never be committed. The list of ignored files is local to the clone. */
+async function keepOutOfGit(m: Machine, dir: string, file: string): Promise<void> {
+  let root = realpathSync(dir)
+  const inside = join(root, relative(dir, file))
+  while (!existsSync(join(root, '.git'))) { const up = dirname(root); if (up === root) return; root = up }
+  const path = relative(root, inside).replaceAll('\\', '/')
+  const git = which(m, 'git') ?? 'git'
+  // It answers with an error for a file that it does not follow, which is what we want.
+  if (await run(m, git, ['-C', root, 'ls-files', '--error-unmatch', '--', path], root).then(() => true, () => false)) throw new Error(`${path} is shared through git, so I won't put a private key in it. Take it out of git first`)
+  // In a worktree .git is a file that points to the real folder, and the list lives in the shared one.
+  let real = join(root, '.git')
+  if (statSync(real).isFile()) real = resolve(root, read(real).replace(/^gitdir:\s*/, '').trim())
+  const common = read(join(real, 'commondir')).trim()
+  const list = join(common ? resolve(real, common) : real, 'info/exclude'), line = path.replace(/[\\*?[]/g, '\\$&'), text = read(list)
   if (text.split('\n').includes(line)) return
-  mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`)
+  mkdirSync(dirname(list), { recursive: true })
+  writeFileSync(list, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`)
 }
 
 // --- the three things the app asks for ----------------------------------------
 
+const projectFile = (kind: string, dir: string): string | null => { const p = WAYS[kind]?.project; return p ? firstExisting(p.map((x) => join(dir, x)))[0] : null }
+/** Every file that may hold the entry of an agent of this kind. */
+function places(m: Machine, kind: string, dir: string | null): string[] {
+  if (kind === 'claude-code') return dir ? [join(dir, CLAUDE_FILE)] : []
+  const own = dir && projectFile(kind, dir)
+  return [...(own ? [own] : []), ...(WAYS[kind]?.files?.(m) ?? [])]
+}
+/** An agent stays where it was set up. A new one goes in its project when it has one, so that several can live side by side. */
+function target(m: Machine, h: Pick<LocalHarness, 'kind' | 'dir' | 'token'>): string[] {
+  const all = places(m, h.kind, h.dir), own = h.dir && projectFile(h.kind, h.dir)
+  const used = h.token ? all.filter((f) => read(f).includes(h.token)) : []
+  return used.length ? used : own ? [own] : all
+}
+/** The agent that already sits where a new one would go. */
+export const seated = (m: Machine, kind: string, dir: string | null, others: LocalHarness[]): LocalHarness | undefined => {
+  const texts = target(m, { kind, dir, token: '' }).map(read)
+  return others.find((o) => o.kind === kind && texts.some((t) => t.includes(o.token)))
+}
 /** Returns what was done, in words. */
 export async function connect(m: Machine, h: LocalHarness, base: string, strict: boolean): Promise<string[]> {
   const way = WAYS[h.kind]
@@ -163,28 +193,30 @@ export async function connect(m: Machine, h: LocalHarness, base: string, strict:
     const bin = which(m, 'claude')
     if (!bin) throw new Error('I cannot find the claude command on this computer')
     if (!h.dir || !existsSync(h.dir)) throw new Error('pick a project folder first')
+    await keepOutOfGit(m, h.dir, join(h.dir, CLAUDE_FILE))
     claudeFile(m, h.dir, base, h.token, strict, true)
     await run(m, bin, ['mcp', 'remove', '--scope', 'local', 'airflow'], h.dir).catch(() => {})
     await run(m, bin, ['mcp', 'add', '--scope', 'local', '--transport', 'http', 'airflow', `${base}/mcp`, '--header', `Authorization: Bearer ${h.token}`], h.dir)
     return [`Added Airflow to Claude Code in ${basename(h.dir)}`, 'Switched on the permission checks']
   }
-  const files = way.files!(m)
+  const files = target(m, h)
   if (!files.length) throw new Error('I cannot find where it keeps its settings')
+  if (h.dir && files[0] === projectFile(h.kind, h.dir)) await keepOutOfGit(m, h.dir, files[0])
   for (const f of files) edit(m, h.kind, f, entryFor(h.kind, base, h.token))
-  return files.map((f) => `Added Airflow to ${name(m, f)}`)
+  return files.map((f) => `Added Airflow to ${h.dir && f.startsWith(h.dir) ? join(basename(h.dir), f.slice(h.dir.length)).replaceAll('\\', '/') : name(m, f)}`)
 }
 /** Takes out only an entry that carries this harness's token. */
 export async function disconnect(m: Machine, h: LocalHarness): Promise<void> {
   const way = WAYS[h.kind]
   if (!way) return
   if (h.kind === 'claude-code') {
-    if (!h.dir || !read(join(h.dir, '.claude/settings.local.json')).includes(h.token)) return
+    if (!h.dir || !read(join(h.dir, CLAUDE_FILE)).includes(h.token)) return
     claudeFile(m, h.dir, '', h.token, false, false)
     const bin = which(m, 'claude')
     if (bin) await run(m, bin, ['mcp', 'remove', '--scope', 'local', 'airflow'], h.dir).catch(() => {})
     return
   }
-  for (const f of way.files!(m)) if (read(f).includes(h.token)) edit(m, h.kind, f, null)
+  for (const f of places(m, h.kind, h.dir)) if (read(f).includes(h.token)) edit(m, h.kind, f, null)
 }
 const quote = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`
 /** Opens the harness in a terminal. It is the harness that runs, in its own window: Airflow only opens the door. */

@@ -9,5 +9,5 @@ export interface SpaceDump { id: string; events: SpaceEvent[]; error: string | n
 export type Push =
   | { t: 'me'; me: Me } | { t: 'space'; space: SpaceDump } | { t: 'gone'; space: string } | { t: 'event'; space: string; event: SpaceEvent }
   | { t: 'live'; space: string; author: string; live: Live } | { t: 'status'; status: string } | { t: 'link'; link: string }
-  | { t: 'device'; userCode: string; url: string } | { t: 'show'; space: string; channel: string }
+  | { t: 'device'; userCode: string; url: string } | { t: 'show'; space: string; channel: string } | { t: 'update'; percent: number }
 export interface Boot { me: Me | null; spaces: SpaceDump[]; status: string; live: Record<string, HarnessLive>; link: string | null }

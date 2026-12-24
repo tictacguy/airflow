@@ -1,35 +1,50 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from 'react'
 import { AtSign, ChevronDown, FolderGit2, Hash, Inbox, KanbanSquare, Link2, MessageCircle, Plug, Plus, Search, Settings, UserPlus, Users, Vote } from 'lucide-react'
 import { activeMembers, can, type SpaceState } from '../../shared/reducer.ts'
-import { act, agentsOf, ago, call, changed, channelsOf, conversations, go, isMine, isRequest, liveOf, nameIn, openChannel, peerOf, pref, roomOf, setPref, show, spaceName, store, teamsOf, unread, useStore, type Conversation } from './store.ts'
-import { AppMark, Avatar, Button, CopyLine, Dialog, Dot, Empty, Face, Field, Logo, STATE_LABEL, TeamMark } from './components/ui.tsx'
+import { act, agentsOf, ago, call, changed, channelsOf, conversations, go, isMine, isRequest, liveOf, moodOf, nameIn, openChannel, peerOf, pref, roomOf, scan, setPref, show, spaceName, store, teamsOf, unread, useStore, type Conversation } from './store.ts'
+import { AppMark, Avatar, Button, CopyLine, Dialog, Dot, Empty, Face, Field, Logo, TeamMark } from './components/ui.tsx'
 import { Crew, Scene } from './components/art.tsx'
+import { Jump } from './components/jump.tsx'
+import { UpdateCard } from './components/update.tsx'
 import { Quests } from './components/quests.tsx'
 import { Chat } from './components/chat.tsx'
 import { MyHarnesses, SpaceHarnesses } from './components/harness.tsx'
 
 // Everything that is not on screen at the start is loaded when it is needed, or when the window has nothing else to do.
-const parts = {
-  board: () => import('./components/board.tsx'), repos: () => import('./components/repos.tsx'), settings: () => import('./components/settings.tsx'),
-  connect: () => import('./components/connect.tsx'), welcome: () => import('./components/welcome.tsx')
+// React's own lazy() shows a placeholder for a moment even when the code is already here, and that felt like a stutter.
+const loads: (() => Promise<unknown>)[] = []
+function later<P extends object>(load: () => Promise<ComponentType<P>>): ComponentType<P> {
+  let Ready: ComponentType<P> | null = null, going: Promise<unknown> | null = null
+  const get = (): Promise<unknown> => (going ??= load().then((c) => { Ready = c }))
+  loads.push(get)
+  return function Later(props: P) {
+    const [, tick] = useState(0)
+    useEffect(() => { if (!Ready) void get().then(() => tick(1)) }, [])
+    return Ready ? <Ready {...props} /> : null
+  }
 }
-const Board = lazy(() => parts.board().then((m) => ({ default: m.Board })))
-const Repos = lazy(() => parts.repos().then((m) => ({ default: m.Repos })))
-const AppSettings = lazy(() => parts.settings().then((m) => ({ default: m.AppSettings })))
-const SpaceSettings = lazy(() => parts.settings().then((m) => ({ default: m.SpaceSettings })))
-const Invite = lazy(() => parts.settings().then((m) => ({ default: m.Invite })))
-const Connect = lazy(() => parts.connect().then((m) => ({ default: m.Connect })))
-const Welcome = lazy(() => parts.welcome().then((m) => ({ default: m.Welcome })))
-const FirstAgent = lazy(() => parts.welcome().then((m) => ({ default: m.FirstAgent })))
-const Tour = lazy(() => parts.welcome().then((m) => ({ default: m.Tour })))
+const Board = later(() => import('./components/board.tsx').then((m) => m.Board))
+const Repos = later(() => import('./components/repos.tsx').then((m) => m.Repos))
+const AppSettings = later(() => import('./components/settings.tsx').then((m) => m.AppSettings))
+const SpaceSettings = later(() => import('./components/settings.tsx').then((m) => m.SpaceSettings))
+const Invite = later(() => import('./components/settings.tsx').then((m) => m.Invite))
+const Connect = later(() => import('./components/connect.tsx').then((m) => m.Connect))
+const Welcome = lazy(() => import('./components/welcome.tsx').then((m) => ({ default: m.Welcome })))
+const FirstAgent = lazy(() => import('./components/welcome.tsx').then((m) => ({ default: m.FirstAgent })))
+const Tour = lazy(() => import('./components/welcome.tsx').then((m) => ({ default: m.Tour })))
 
 const Splash = (): ReactNode => <div className="full splash drag"><AppMark size={52} /></div>
 type SpaceTab = 'look' | 'people'
 export function App(): ReactNode {
-  const { ready, me, toast, link, view, connect, add, settings, tour, fresh, spaces } = useStore()
+  const { ready, me, toast, link, view, connect, add, settings, tour, fresh, jump, spaces } = useStore()
   const [invite, setInvite] = useState<string | null>(null), [team, setTeam] = useState<{ id: string; tab: SpaceTab } | null>(null)
   useEffect(() => { const d = document.documentElement.dataset; d.theme = me?.theme ?? 'system'; d.platform = me?.platform ?? (navigator.platform.startsWith('Mac') ? 'darwin' : '') }, [me?.theme, me?.platform])
-  useEffect(() => { if (me) requestIdleCallback(() => { void parts.connect(); void parts.board(); void parts.settings(); void parts.repos() }, { timeout: 4000 }) }, [!!me])
+  useEffect(() => { if (me) requestIdleCallback(() => { for (const l of loads) void l(); void scan() }, { timeout: 4000 }) }, [!!me])
+  useEffect(() => {
+    const key = (e: KeyboardEvent): void => { if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey) && store.me && !store.fresh && (store.jump || !document.querySelector('dialog[open], .tour'))) { e.preventDefault(); show({ jump: !store.jump }) } }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
   const waiting = me ? conversations() : []
   const badge = waiting.reduce((n, c) => n + (c.space.kind === 'dm' ? c.unread : c.decisions), 0)
   useEffect(() => { if (me) void call('badge', badge).catch(() => {}) }, [badge, !!me])
@@ -48,6 +63,7 @@ export function App(): ReactNode {
       <Rail waiting={waiting} />
       <aside className="side">
         {space ? <TeamSide key={space.id} s={space} onSettings={() => openTeam(space)} onInvite={() => openInvite(space)} /> : <HomeSide list={waiting} />}
+        <UpdateCard />
         <UserBar />
       </aside>
       <main>
@@ -62,6 +78,7 @@ export function App(): ReactNode {
         {invite && spaces.has(invite) && <Invite s={spaces.get(invite)!} onClose={() => setInvite(null)} />}
         {tour && <Tour last="Got it" onDone={() => show({ tour: false })} />}
       </Suspense>
+      {jump && <Jump onClose={() => show({ jump: false })} />}
       {add && <Add onClose={() => show({ add: false })} />}
       {link && <OpenLink link={link} />}
       <Toast t={toast} />
@@ -76,7 +93,7 @@ function Titlebar({ s }: { s?: SpaceState }): ReactNode {
 }
 
 function Rail({ waiting }: { waiting: Conversation[] }): ReactNode {
-  const { view } = useStore()
+  const { view, me } = useStore()
   const count = (id: string): number => waiting.filter((c) => c.space.id === id).reduce((n, c) => n + c.unread, 0)
   const mine = waiting.reduce((n, c) => n + (c.space.kind === 'dm' ? c.unread : 0) + c.decisions, 0)
   const spot = (label: string, on: boolean, click: () => void, body: ReactNode, extra: { dot?: boolean; badge?: number; className?: string } = {}): ReactNode => (
@@ -84,6 +101,7 @@ function Rail({ waiting }: { waiting: Conversation[] }): ReactNode {
   )
   return (
     <nav className="rail" aria-label="Teams">
+      {spot(`Go anywhere (${me!.platform === 'darwin' ? '⌘' : 'Ctrl+'}K)`, false, () => show({ jump: true }), <Search size={20} />)}
       {spot('Inbox', view.at === 'inbox', () => go({ at: 'inbox', filter: 'all', open: null }), <MessageCircle size={21} />, { badge: mine })}
       {spot('My agents', view.at === 'harnesses', () => go({ at: 'harnesses' }), <Plug size={21} />)}
       <hr />
@@ -116,7 +134,7 @@ function HomeSide({ list }: { list: Conversation[] }): ReactNode {
       <Item on={filter === 'all'} onClick={() => pick('all')} icon={<Inbox size={17} />} count={list.reduce((n, c) => n + c.unread, 0)}>All chats</Item>
       <Item on={filter === 'mentions'} onClick={() => pick('mentions')} icon={<AtSign size={17} />}>Mentions</Item>
       <Item on={filter === 'decisions'} onClick={() => pick('decisions')} icon={<Vote size={17} />} count={list.reduce((n, c) => n + c.decisions, 0)}>Up to you</Item>
-      <Section id="my-agents" title="My agents" add={me!.harnesses.length ? plug : undefined} addLabel="Plug in an agent">{me!.harnesses.map((h) => <Item key={h.id} on={false} onClick={() => go({ at: 'harnesses' })} icon={<Logo kind={h.kind} size={22} />} end={<Dot state={liveOf(h.id)?.state ?? 'offline'} />}>{h.name}</Item>)}{!me!.harnesses.length && <Nudge onClick={plug} icon={<Plug size={15} />}>Plug in an agent</Nudge>}</Section>
+      <Section id="my-agents" title="My agents" add={me!.harnesses.length ? plug : undefined} addLabel="Plug in an agent">{me!.harnesses.map((h) => <Item key={h.id} on={false} onClick={() => go({ at: 'harnesses' })} icon={<Logo kind={h.kind} size={22} />} end={<span title={moodOf(h.id).hint}><Dot state={moodOf(h.id).state} /></span>}>{h.name}</Item>)}{!me!.harnesses.length && <Nudge onClick={plug} icon={<Plug size={15} />}>Plug in an agent</Nudge>}</Section>
       <Section id="friends" title="Friends" add={direct.length ? add : undefined} addLabel="Add a friend">{direct.map((c) => <Item key={c.space.id} strong={c.unread > 0} on={view.at === 'inbox' && view.open?.space === c.space.id} onClick={() => openChannel(c.space.id, c.channel)} icon={<Avatar s={c.space} id={peerOf(c.space)} size={22} />} count={isRequest(c.space) ? 'new' : c.unread}>{spaceName(c.space)}</Item>)}{!direct.length && <Nudge onClick={add} icon={<UserPlus size={15} />}>Add a friend</Nudge>}</Section>
     </div></>
   )
@@ -162,7 +180,7 @@ function TeamSide({ s, onSettings, onInvite }: { s: SpaceState; onSettings: () =
       <Item on={view.tab === 'harnesses'} onClick={() => tab('harnesses')} icon={<Plug size={17} />}>Agents</Item>
       <Item on={view.tab === 'repos'} onClick={() => tab('repos')} icon={<FolderGit2 size={17} />}>Repos</Item>
       <Section id="channels" title="Channels" add={can(s, me, 'createChannels') ? () => setChannel(true) : undefined} addLabel="New channel">{rooms.map((c) => <Item key={c.id} strong={unread(s, c.id) > 0} on={view.tab === 'chat' && current === c.id} onClick={() => go({ ...view, tab: 'chat', channel: c.id })} icon={<Hash size={17} />} count={unread(s, c.id)}>{c.name}</Item>)}</Section>
-      <Section id="agents" title="Agents" add={agents.length ? plug : undefined} addLabel="Plug in an agent">{agents.map((h) => <Item key={h.id} onClick={() => tab('harnesses')} icon={<Logo kind={h.config.kind} size={22} />} end={<span title={STATE_LABEL[liveOf(h.id)?.state ?? 'offline']}><Dot state={liveOf(h.id)?.state ?? 'offline'} /></span>}>{h.config.name}</Item>)}{!agents.length && (plug ? <Nudge onClick={plug} icon={<Plug size={15} />}>Plug in an agent</Nudge> : <p className="hint">None yet</p>)}</Section>
+      <Section id="agents" title="Agents" add={agents.length ? plug : undefined} addLabel="Plug in an agent">{agents.map((h) => <Item key={h.id} onClick={() => tab('harnesses')} icon={<Logo kind={h.config.kind} size={22} />} end={<span title={moodOf(h.id).hint}><Dot state={moodOf(h.id).state} /></span>}>{h.config.name}</Item>)}{!agents.length && (plug ? <Nudge onClick={plug} icon={<Plug size={15} />}>Plug in an agent</Nudge> : <p className="hint">None yet</p>)}</Section>
       <Section id="people" title="People" add={people.length > 1 ? invite : undefined} addLabel="Invite people">{people.map((m) => <Item key={m.id} onClick={() => { if (isMine(m.id)) show({ settings: true }); else void act(call<string>('openLink', m.id)).then((id) => { if (id) openChannel(id, null) }) }} icon={<Avatar s={s} id={m.id} size={22} />} count={isMine(m.id) ? 'you' : m.role === 'member' ? undefined : m.role}>{m.name}</Item>)}{people.length === 1 && invite && <Nudge onClick={invite} icon={<UserPlus size={15} />}>Bring a friend</Nudge>}</Section>
     </div>
       {channel && <NewChannel s={s} onClose={() => setChannel(false)} />}</>

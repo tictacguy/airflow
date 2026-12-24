@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Bell, Bot, Cable, Camera, ExternalLink, GitBranch, Hash, Image, KeyRound, Palette, Play, Settings2, UserRound, Users, Vote } from 'lucide-react'
+import { Bell, Bot, Cable, Camera, ExternalLink, Hash, Image, KeyRound, Palette, Play, Settings2, UserRound, Users, Vote } from 'lucide-react'
 import { CAPABILITIES, type DecisionRule, type Policy, type Settings } from '../../../shared/events.ts'
 import { activeMembers, atLeast, can, votesNeeded, type SpaceState } from '../../../shared/reducer.ts'
 import { act, call, channelsOf, isMine, publish, show, store, toast, useStore } from '../store.ts'
 import { PolicyEditor } from './connect.tsx'
 import { Scene } from './art.tsx'
-import { Avatar, Button, Choice, CopyLine, Dialog, Empty, Face, Field, PicturePick, Switch, Tabs, TeamMark } from './ui.tsx'
+import { Avatar, Button, Choice, CopyLine, Dialog, Empty, Face, Field, GitHubMark, PicturePick, Switch, Tabs, TeamMark } from './ui.tsx'
 
 function Rule({ title, value, onChange, people, approval, disabled }: { title: string; value: DecisionRule; onChange: (r: DecisionRule) => void; people: number; approval?: boolean; disabled: boolean }): ReactNode {
   const n = votesNeeded(value, people)
@@ -17,7 +17,7 @@ function Rule({ title, value, onChange, people, approval, disabled }: { title: s
       <small>{value.voters === 'harness-owner' ? 'Whoever plugged the agent in decides.' : approval ? `With today's team, ${n} ${n === 1 ? 'yes is' : 'yeses are'} enough. A single no stops it.` : `With today's team, ${n} ${n === 1 ? 'vote settles it' : 'votes for the same option settle it'}.`}</small></div>
   )
 }
-const PERMS: [keyof Settings['perms'], string][] = [['createChannels', 'Create and edit channels'], ['invite', 'Invite people'], ['addHarness', 'Plug in agents'], ['manageTasks', 'Edit the board'], ['linkRepos', 'Add repos'], ['createPolls', 'Start polls']]
+const PERMS: [keyof Settings['perms'], string, string][] = [['createChannels', 'Create and edit channels', 'Names, topics, archiving'], ['invite', 'Invite people', 'Make links to join this team'], ['addHarness', 'Plug in agents', 'Bring their own agents in here'], ['manageTasks', 'Edit the board', 'Tasks and goals'], ['linkRepos', 'Add repos', 'The ones everybody sees in Repos'], ['createPolls', 'Start polls', 'Ask the team to choose']]
 const TEAM_TABS = [['look', 'Look', <Image size={16} />], ['people', 'People', <Users size={16} />], ['rights', 'Who can do what', <Settings2 size={16} />], ['decisions', 'Decisions', <Vote size={16} />], ['agents', 'Agent rules', <Bot size={16} />], ['channels', 'Channels', <Hash size={16} />]] as const
 
 export function SpaceSettings({ s, first = 'look', onClose }: { s: SpaceState; first?: 'look' | 'people'; onClose: () => void }): ReactNode {
@@ -42,11 +42,11 @@ export function SpaceSettings({ s, first = 'look', onClose }: { s: SpaceState; f
           {owner && !isMine(m.id) && <Button run={() => call('setRole', s.id, m.id, m.role === 'admin' ? 'member' : 'admin')}>{m.role === 'admin' ? 'Back to member' : 'Make admin'}</Button>}
           {admin && !isMine(m.id) && m.role !== 'owner' && (owner || m.role === 'member') && <Button kind="danger" run={() => call('removeMember', s.id, m.id)}>Remove</Button>}</div>)}</div>
         <p className="muted">Removing someone changes the encryption key and cancels open invites. They keep what they already got.</p></>}
-      {tab === 'rights' && <div className="policy">{PERMS.map(([k, l]) => <div key={k}><span>{l}</span><Choice label={l} disabled={!admin} value={c.perms[k]} options={[['member', 'Everybody'], ['admin', 'Admins'], ['owner', 'Owner']]} onChange={(v) => setC({ ...c, perms: { ...c.perms, [k]: v } })} /></div>)}</div>}
+      {tab === 'rights' && <div className="policy">{PERMS.map(([k, l, hint]) => <div key={k}><span>{l}<small>{hint}</small></span><Choice label={l} disabled={!admin} value={c.perms[k]} options={[['member', 'Everybody'], ['admin', 'Admins'], ['owner', 'Owner']]} onChange={(v) => setC({ ...c, perms: { ...c.perms, [k]: v } })} /></div>)}</div>}
       {tab === 'decisions' && <><Rule title="Polls" disabled={!admin} people={n} value={c.polls} onChange={(polls) => setC({ ...c, polls })} /><Rule title="When an agent asks for permission" approval disabled={!admin} people={n} value={c.approvals} onChange={(approvals) => setC({ ...c, approvals })} /><p className="muted">A team vote only counts for agents whose owner is fine with it. Polls that are already open keep their old rule.</p></>}
       {tab === 'agents' && <><p className="muted">The minimum for every agent in here. Owners can be stricter, never looser.</p><PolicyEditor disabled={!admin} value={c.harness.policy} onChange={(policy) => setC({ ...c, harness: { ...c.harness, policy } })} />
         <button className="link" disabled={!admin} onClick={() => setC({ ...c, harness: { ...c.harness, policy: Object.fromEntries(CAPABILITIES.map((k) => [k, 'ask'])) as Policy } })}>Make them ask for everything</button>
-        <h3>In the chat they can</h3><Switch disabled={!admin} on={c.harness.tasks} onChange={(tasks) => setC({ ...c, harness: { ...c.harness, tasks } })} label="Add and move tasks" /><Switch disabled={!admin} on={c.harness.polls} onChange={(polls) => setC({ ...c, harness: { ...c.harness, polls } })} label="Start polls" hint="Asking for permission always works." /><Switch disabled={!admin} on={c.harness.files} onChange={(files) => setC({ ...c, harness: { ...c.harness, files } })} label="Send files" /></>}
+        <h3>In the chat they can</h3><Switch disabled={!admin} on={c.harness.tasks} onChange={(tasks) => setC({ ...c, harness: { ...c.harness, tasks } })} label="Add and move tasks" hint="They keep the board up to date on their own. Off, they can only read it." /><Switch disabled={!admin} on={c.harness.polls} onChange={(polls) => setC({ ...c, harness: { ...c.harness, polls } })} label="Start polls" hint="Asking for permission always works." /><Switch disabled={!admin} on={c.harness.files} onChange={(files) => setC({ ...c, harness: { ...c.harness, files } })} label="Send files" hint="Screenshots, reports, documents. Only from their project or temporary folder." /></>}
       {tab === 'channels' && <Channels s={s} />}
       {invite && <Invite s={s} onClose={() => setInvite(false)} />}
     </Dialog>
@@ -67,23 +67,23 @@ export function Invite({ s, onClose }: { s: SpaceState; onClose: () => void }): 
   )
 }
 
-const APP_TABS = [['me', 'Me', <UserRound size={16} />], ['look', 'Look', <Palette size={16} />], ['pings', 'Pings', <Bell size={16} />], ['github', 'GitHub', <GitBranch size={16} />], ['wires', 'Connection', <Cable size={16} />], ['key', 'Recovery key', <KeyRound size={16} />]] as const
+const APP_TABS = [['me', 'Me', <UserRound size={16} />], ['look', 'Look', <Palette size={16} />], ['pings', 'Pings', <Bell size={16} />], ['github', 'GitHub', <GitHubMark size={16} />], ['wires', 'Connection', <Cable size={16} />], ['key', 'Recovery key', <KeyRound size={16} />]] as const
 export function AppSettings({ onClose }: { onClose: () => void }): ReactNode {
   const { me: m, device } = useStore()
   const me = m!
   const [tab, setTab] = useState<(typeof APP_TABS)[number][0]>('me')
-  const [name, setName] = useState(me.name), [avatar, setAvatar] = useState(me.avatar), [token, setToken] = useState(''), [port, setPort] = useState(String(me.port)), [key, setKey] = useState(''), [latest, setLatest] = useState<string | null>(null)
-  useEffect(() => { call<string | null>('latestVersion').then(setLatest).catch(() => {}); return () => { store.device = null } }, [])
+  const [name, setName] = useState(me.name), [avatar, setAvatar] = useState(me.avatar), [token, setToken] = useState(''), [port, setPort] = useState(String(me.port)), [key, setKey] = useState('')
+  useEffect(() => () => { store.device = null }, [])
   const dirty = name !== me.name || avatar !== me.avatar, moved = Number(port) !== me.port
   return (
-    <Dialog size="tabs" title={APP_TABS.find((t) => t[0] === tab)![1]} onClose={onClose} nav={<><h2><span>Settings</span></h2><Tabs value={tab} tabs={APP_TABS} onChange={setTab} /><span className="grow" /><button className="navlink" onClick={() => { onClose(); show({ tour: true }) }}><Play size={14} />Replay the intro</button><small>Airflow {me.version}{latest && latest !== me.version && <><br /><a href="https://github.com/tictacguy/airflow/releases/latest" target="_blank" rel="noreferrer">{latest} is out, get it</a></>}</small></>}
+    <Dialog size="tabs" title={APP_TABS.find((t) => t[0] === tab)![1]} onClose={onClose} nav={<><h2><span>Settings</span></h2><Tabs value={tab} tabs={APP_TABS} onChange={setTab} /><span className="grow" /><button className="navlink" onClick={() => { onClose(); show({ tour: true }) }}><Play size={14} />Replay the intro</button><small>Airflow {me.version}</small></>}
       foot={tab === 'me' && dirty ? <><span className="muted">You changed something</span><span className="grow" /><button className="button" onClick={() => { setName(me.name); setAvatar(me.avatar) }}>Undo</button><Button kind="primary" disabled={!name.trim()} run={() => call('profile', name.trim(), avatar).then(() => toast('Looking good'))}>Save</Button></>
         : tab === 'wires' && moved ? <><span className="grow" /><Button kind="primary" disabled={!(Number(port) >= 1024 && Number(port) <= 65535)} run={() => call('settings', { port: Number(port) }).then(() => toast('Moved. Restart agents that are running'))}>Use this port</Button></> : null}>
       {tab === 'me' && <><div className="profile"><PicturePick className="bigface" onPick={setAvatar}><Face id={me.id} avatar={avatar} size={88} /><span><Camera size={15} /></span></PicturePick><div><PicturePick onPick={setAvatar}>Change picture</PicturePick>{avatar && <button className="link" onClick={() => setAvatar(null)}>Back to the doodle</button>}</div></div>
         <Field label="Your name"><input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} /></Field>
         <Field label="Your link" hint="Anyone with it can send you a chat request"><CopyLine text={me.contactLink} /></Field></>}
       {tab === 'look' && <><div className="themes" role="radiogroup" aria-label="Theme">{([['system', 'Same as my computer'], ['light', 'Light'], ['dark', 'Dark']] as const).map(([k, l]) => <button key={k} role="radio" aria-checked={me.theme === k} onClick={() => void act(call('settings', { theme: k }))}><i className={k}><b /><b /><b /></i>{l}</button>)}</div></>}
-      {tab === 'pings' && <><Empty small art={<Scene name="mention" width={200} />} title="Only when it matters"><p>Someone calls you, texts you, or an agent needs a yes.</p></Empty><Switch on={me.notifications} onChange={(notifications) => void act(call('settings', { notifications }))} label="Ping me" /></>}
+      {tab === 'pings' && <><Empty small art={<Scene name="mention" width={200} />} title="Only when it matters"><p>Someone calls you, texts you, or an agent needs a yes.</p></Empty><Switch on={me.notifications} onChange={(notifications) => void act(call('settings', { notifications }))} label="Ping me" hint="A notification on your computer, only while Airflow is in the background." /></>}
       {tab === 'github' && (me.github ? <><Empty small art={<Scene name="party" width={200} />} title="GitHub is connected"><p>Your access stays on this computer. It's only used to read your repos.</p><Button kind="danger" run={() => call('githubToken', null)}>Disconnect</Button></Empty></> : <>
         <p className="muted">Public repos work without any of this. Connect GitHub to see your private ones too.</p>
         {me.githubApp ? (device ? <Empty small title={device.userCode}><p>Type this code on github.com and you're done.</p></Empty> : <Button kind="primary" run={() => call('githubLogin').then((l) => toast(`Hey ${l}, you're in`))}>Sign in with GitHub</Button>)

@@ -179,7 +179,7 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
     if (!m || !(ownsMessage(s, m, e.author) || atLeast(s, e.author, 'admin'))) return DENIED
     // A deleted request must not stay open and must never read as approved.
     if (m.poll) { m.poll.status = 'closed'; m.poll.result = null; m.poll.decidedSeq = e.seq; m.poll.detail = '' }
-    m.deleted = true; m.text = ''; m.files = []
+    m.deleted = true; m.text = ''; m.files = []; m.mentions = []; m.reactions = {}
   },
   'message.react': (s, e, b) => {
     const m = s.index.get(b.target)

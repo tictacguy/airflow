@@ -192,6 +192,7 @@ export const TOOLS: Tool[] = [
   })),
   tool('wait_for_messages', 'Waits until somebody writes to you or a poll of yours is decided, then returns it. Call it whenever you are free: it is how people reach you. If it returns nothing, call it again.', false, { timeout_seconds: wait }, async (h, a, ctx) => {
     const found = await ctx.monitor.during(h.id, 'waits', () => until(ctx, waitSeconds(h, a.timeout_seconds), () => { const p = pending(ctx.engine, h); return p.length ? p : null }))
+    if (ctx.signal.aborted) ctx.monitor.left(h.id)
     if (!found || ctx.signal.aborted) return { data: { messages: [], note: 'Nothing new. Call wait_for_messages again to keep listening.' } }
     markDelivered(ctx.engine, h)
     const last = found.at(-1)!
@@ -207,7 +208,7 @@ export const TOOLS: Tool[] = [
   tool('read_messages', 'Earlier messages of a channel, oldest first.', true, { channel, limit: z.number().int().min(1).max(100).optional(), before: z.string().optional().describe('Message id: return what came before it') }, async (h, a, { engine }) => {
     const { space, channel } = findChannel(engine, h, a.channel)
     const until = a.before ? space.state.index.get(a.before)?.seq ?? Infinity : Infinity
-    return { data: { messages: space.state.messages.filter((m) => m.channel === channel && m.seq < until).slice(-(a.limit ?? 30)).map((m) => describe(space, m)) } }
+    return { data: { messages: space.state.messages.filter((m) => m.channel === channel && m.seq < until && !m.deleted).slice(-(a.limit ?? 30)).map((m) => describe(space, m)) } }
   }),
   tool('search_messages', 'Finds messages by text in all the channels you are in.', true, { query: z.string().min(2).max(200) }, async (h, a, { engine }) => {
     const q = a.query.toLowerCase()

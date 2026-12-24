@@ -52,6 +52,8 @@ export class Monitor {
     r.seen = Date.now()
     if (wasOffline) { r.live.state = 'idle'; this.flush(id); void this.tick() }
   }
+  /** The program hung up while it was listening. If it does not come back soon, it was closed. */
+  left(id: string): void { this.rt(id).seen = Date.now() - OFFLINE_AFTER + 45_000 }
   set(id: string, patch: Partial<Pick<HarnessLive, 'state' | 'text' | 'channel'>>): void {
     const r = this.rt(id)
     if (patch.text !== undefined) patch.text = patch.text.slice(0, 300)

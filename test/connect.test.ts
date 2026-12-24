@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { parse } from 'jsonc-parser'
 import { parse as yaml } from 'yaml'
-import { connect, detect, disconnect, starter, type Machine } from '../src/main/connect.ts'
+import { connect, detect, disconnect, seated, starter, type Machine } from '../src/main/connect.ts'
 import type { LocalHarness } from '../src/main/vault.ts'
 import { HARNESS_KINDS, guide } from '../src/shared/harnesses.ts'
 import { tmp } from './helpers.ts'
@@ -100,4 +100,39 @@ test('the start script survives odd folder names', { skip: !unix }, async () => 
 })
 test('every harness has a guide that ends with something to do', () => {
   for (const { kind } of [...HARNESS_KINDS, { kind: 'custom' }]) { const g = guide(kind, BASE, 'af_x', false); assert.ok(g.length >= 2, kind); assert.ok(g.some((x) => x.text?.includes('af_x')), kind) }
+})
+
+test('two of the same kind can work side by side, one per folder', async () => {
+  const m = { ...machine(), env: process.env }
+  for (const [kind, file] of [['codex', '.codex/config.toml'], ['opencode', '.opencode/opencode.json'], ['cursor', '.cursor/mcp.json'], ['qwen-code', '.qwen/settings.json']]) {
+    const one = { ...harness(kind, tmp()), token: 'af_one' }, two = { ...harness(kind, tmp()), token: 'af_two' }
+    execFileSync('git', ['init', '-q', one.dir!])
+    await connect(m, one, BASE, false); await connect(m, two, BASE, false)
+    assert.match(get(join(one.dir!, file)), /af_one/); assert.match(get(join(two.dir!, file)), /af_two/)
+    assert.equal(execFileSync('git', ['-C', one.dir!, 'status', '--porcelain'], { encoding: 'utf8' }), '', 'the key stays out of git')
+    assert.equal(seated(m, kind, one.dir, [one, two]), one); assert.equal(seated(m, kind, tmp(), [one, two]), undefined)
+    assert.equal(seated(m, kind, null, [one, two]), undefined, 'the seat for the whole computer is still free')
+    await disconnect(m, one)
+    assert.doesNotMatch(get(join(one.dir!, file)), /af_one/); assert.match(get(join(two.dir!, file)), /af_two/)
+  }
+})
+test('an agent that was set up for the whole computer stays there', async () => {
+  const m = machine(), h = { ...harness('codex', tmp()), token: 'af_old' }
+  const f = put(join(m.home, '.codex/config.toml'), '[mcp_servers.airflow]\nurl = "http://127.0.0.1:1/mcp"\nhttp_headers = { "Authorization" = "Bearer af_old" }\n')
+  await connect(m, h, BASE, false)
+  assert.match(get(f), /47800/); assert.equal(existsSync(join(h.dir!, '.codex')), false)
+  await disconnect(m, h)
+  assert.doesNotMatch(get(f), /af_old/)
+})
+test('a key never goes in a file that is shared through git, not even from a subfolder or a worktree', async () => {
+  const m = { ...machine(), env: process.env }, repo = tmp(), git = (...a: string[]): string => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' })
+  put(join(repo, '.cursor/mcp.json'), '{}\n'); git('init', '-q'); git('add', '.'); git('commit', '-qm', 'x')
+  await assert.rejects(connect(m, harness('cursor', repo), BASE, false), /shared through git/)
+  assert.equal(get(join(repo, '.cursor/mcp.json')), '{}\n')
+  const sub = join(repo, 'packages/web'); mkdirSync(sub, { recursive: true })
+  await connect(m, harness('codex', sub), BASE, false)
+  assert.equal(git('status', '--porcelain'), '')
+  const tree = join(tmp(), 'tree'); git('worktree', 'add', '-q', tree)
+  await connect(m, harness('codex', tree), BASE, false)
+  assert.equal(execFileSync('git', ['-C', tree, 'status', '--porcelain'], { encoding: 'utf8' }), '')
 })

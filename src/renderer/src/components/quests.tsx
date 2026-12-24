@@ -10,7 +10,7 @@ export function Quests({ onInvite, onPicture }: { onInvite: (s: SpaceState) => v
   if (!home || pref('quests-hidden', false)) return null
   const agent = agentsOf(home).find((h) => isMine(h.owner))
   const list = [
-    { icon: <Plug size={18} />, title: 'Plug in your first agent', text: 'One click if it lives on this computer', done: me!.harnesses.some((h) => h.connectedAt), go: () => show({ connect: { space: home.id } }) },
+    { icon: <Plug size={18} />, title: 'Plug in your first agent', text: 'It takes a minute, test included', done: me!.harnesses.some((h) => h.connectedAt), go: () => show({ connect: { space: home.id } }) },
     { icon: <AtSign size={18} />, title: 'Give it something to do', text: agent ? `Type @${agent.config.name} and ask away` : 'Type @ and pick it from the list', done: teams.some((s) => s.messages.some((m) => isMine(m.author) && m.mentions.some((x) => s.harnesses[x]))), go: () => { openChannel(home.id, null); setTimeout(() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus(), 60) } },
     { icon: <UserPlus size={18} />, title: 'Bring a friend', text: 'Send a link, they\'re in', done: [...spaces.values()].some((s) => (s.kind === 'team' ? activeMembers(s).length > 1 : s.messages.length > 0)), go: () => onInvite(home) },
     { icon: <Camera size={18} />, title: 'Make this place yours', text: 'Give your Hangar a picture', done: !!home.avatar, go: () => onPicture(home) }
