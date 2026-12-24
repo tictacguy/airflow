@@ -132,7 +132,7 @@ try {
   await co.tool('create_task', { title: 'Index orders by customer', status: 'review', progress: 90, milestone: 'Checkout launch', channel: 'backend' })
   await oc.tool('create_task', { title: 'Rate limit on the login route', status: 'done', milestone: 'Checkout launch', channel: 'backend' })
   await oc.tool('create_task', { title: 'Upgrade the mail templates', status: 'backlog', channel: 'backend' })
-  await cl.tool('send_message', { reply_to: got.messages[0].id, text: 'Found it. `readSession` never looks at `exp`, so the cookie outlives the token and the API answers 401.\n\n```ts\nconst { exp } = readSession(token)\nif (exp - now() < 300) await refresh(token)\n```\n\nI am adding a refresh five minutes before expiry, plus a test.' })
+  const fix = await cl.tool('send_message', { reply_to: got.messages[0].id, text: 'Found it. `readSession` never looks at `exp`, so the cookie outlives the token and the API answers 401.\n\n```ts\nconst { exp } = readSession(token)\nif (exp - now() < 300) await refresh(token)\n```\n\nI am adding a refresh five minutes before expiry, plus a test.' })
   writeFileSync(join(project, 'src/auth/session.ts'), 'export function readSession(token: string) {\n  const session = JSON.parse(atob(token))\n  if (session.exp < Date.now() / 1000) return null\n  return session\n}\n\nexport async function refresh(token: string) {\n  const r = await fetch("/api/session", { method: "POST", body: token })\n  return r.text()\n}\n')
   writeFileSync(join(project, 'src/auth/session.test.ts'), 'import { readSession } from "./session"\n\ntest("expired sessions are refused", () => {\n  expect(readSession(expired)).toBeNull()\n})\n')
   await cl.tool('statusline', { model: { display_name: 'Opus' }, context_window: { used_percentage: 38 }, rate_limits: { five_hour: { used_percentage: 34, resets_at: Date.now() / 1000 + 8000 }, seven_day: { used_percentage: 58, resets_at: Date.now() / 1000 + 260000 } } }, '/')
@@ -143,7 +143,7 @@ try {
   const pollId = (await call(a, 'boot')).spaces.find((x: any) => x.id === team).events.findLast((e: any) => e.body.type === 'poll.create').id
   await call(a, 'publish', team, { type: 'poll.vote', poll: pollId, option: 0 })
   await poll
-  await say(b, 'nice catch 👏', [], null)
+  await say(b, 'nice catch 👏', [], fix.id)
   const ask = cl.tool('hook', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push -u origin fix/session-expiry' } }, '/')
   await a.getByRole('button', { name: 'Approve', exact: true }).waitFor()
   await a.locator('.hcard .changes li').first().waitFor({ timeout: 12_000 })
@@ -151,6 +151,7 @@ try {
   await call(a, 'settings', { theme: 'dark' }); await shot(a, 'chat-dark'); await call(a, 'settings', { theme: 'light' })
   if (process.argv[2]) {
     await a.locator('.msg', { hasText: 'nice catch' }).hover(); await shot(a, 'hover-message')
+    await say(a, 'Ship it after the test passes', [], fix.id); await a.locator('.repliers').scrollIntoViewIfNeeded(); await shot(a, 'repliers')
     await a.locator('.msg.mine').last().hover(); await a.locator('.msg.mine').last().getByLabel('React', { exact: true }).click(); await shot(a, 'hover-mine')
     await a.getByRole('button', { name: 'Approve', exact: true }).hover(); await shot(a, 'hover-approve')
     await a.getByRole('button', { name: 'Hide the live panel' }).click(); await shot(a, 'panel-closed')

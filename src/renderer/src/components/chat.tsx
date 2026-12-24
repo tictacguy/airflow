@@ -89,7 +89,16 @@ export function PollCard({ s, m }: { s: SpaceState; m: Message }): ReactNode {
   )
 }
 
-function Bubble({ s, m, first, onReply, onJump }: { s: SpaceState; m: Message; first: boolean; onReply: () => void; onJump: (id: string) => void }): ReactNode {
+/** The people who answered an agent. A face takes you to what they wrote last. */
+function Repliers({ s, replies, onJump }: { s: SpaceState; replies: Message[]; onJump: (id: string) => void }): ReactNode {
+  const people = [...new Map(replies.map((r) => [r.author, r])).values()].reverse()
+  const names = people.map((r) => (isMine(r.author) ? 'You' : nameIn(s, r.author))), more = names.length - 2
+  return (
+    <div className="repliers"><span className="faces">{people.slice(0, 6).map((r) => <button key={r.author} title={`See what ${isMine(r.author) ? 'you' : nameIn(s, r.author)} said`} aria-label={`See what ${isMine(r.author) ? 'you' : nameIn(s, r.author)} said`} onClick={() => onJump(r.id)}><Avatar s={s} id={r.author} size={24} /></button>)}</span>
+      <span title={names.join(', ')}>{more > 0 ? `${names.slice(0, 2).join(', ')} and ${more} more` : names.join(' and ')} replied</span></div>
+  )
+}
+function Bubble({ s, m, first, replies, onReply, onJump }: { s: SpaceState; m: Message; first: boolean; replies: Message[] | undefined; onReply: () => void; onJump: (id: string) => void }): ReactNode {
   const mine = isMine(m.author), h = s.harnesses[m.author]
   const [editing, setEditing] = useState<string | null>(null)
   const [picker, setPicker] = useState<'' | 'above' | 'below'>('')
@@ -116,6 +125,7 @@ function Bubble({ s, m, first, onReply, onJump }: { s: SpaceState; m: Message; f
             </div>}</div>
         </div>
         {Object.keys(m.reactions).length > 0 && <div className="reactions">{Object.entries(m.reactions).map(([e, who]) => <button key={e} className={who.includes(store.me!.id) ? 'on' : ''} title={who.map((w) => nameIn(s, w)).join(', ')} onClick={() => void publish(s.id, { type: 'message.react', target: m.id, emoji: e as (typeof EMOJI)[number] })}>{e} {who.length}</button>)}</div>}
+        {h && replies && <Repliers s={s} replies={replies} onJump={onJump} />}
       </div>
     </article>
   )
@@ -228,6 +238,9 @@ function Conversation({ s, channel, quests }: { s: SpaceState; channel: string; 
   const all = s.messages.filter((m) => m.channel === channel && !m.deleted)
   const shown = all.slice(-limit)
   const last = all.at(-1)
+  // Who answered what. Only people count: agents answer each other all the time.
+  const replies = new Map<string, Message[]>()
+  for (const m of all) if (m.replyTo && !s.harnesses[m.author]) { const list = replies.get(m.replyTo); if (list) list.push(m); else replies.set(m.replyTo, [m]) }
   const [from] = useState(() => store.me!.read[s.id]?.[channel] ?? 0)
   const count = unread(s, channel)
   useEffect(() => {
@@ -282,7 +295,7 @@ function Conversation({ s, channel, quests }: { s: SpaceState; channel: string; 
             {rows.map(({ m, day, fresh, first }) => <div key={m.id}>
               {day && <div className="day"><span>{new Date(m.ts).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</span></div>}
               {fresh && !day && <div className="day new"><span>New</span></div>}
-              <Bubble s={s} m={m} first={first} onReply={() => setReply(m)} onJump={jump} /></div>)}
+              <Bubble s={s} m={m} first={first} replies={replies.get(m.id)} onReply={() => setReply(m)} onJump={jump} /></div>)}
           </div>
         </div>
         <div className="bottom">
