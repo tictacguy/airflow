@@ -26,5 +26,15 @@ test('a download that does not match its fingerprint is thrown away', async () =
   assert.deepEqual(readdirSync(dir), [])
   const seen: number[] = [], file = await download(r, dir, (p) => seen.push(p), server(good))
   assert.deepEqual(readFileSync(file), good); assert.equal(seen.at(-1), 100); assert.ok(existsSync(file))
-  await assert.rejects(download(r, dir, () => {}, async () => new Response('nothing here')), /could not check/)
+})
+test('without a published fingerprint nothing is downloaded', async () => {
+  const r = (await look('0.2.0', 'win32', 'x64', release()))!
+  const lists: [string, () => Response][] = [['missing', () => new Response('Not Found', { status: 404 })], ['without our file', () => new Response(`${'a'.repeat(64)}  Airflow-mac-arm64.dmg\n`)], ['not a fingerprint', () => new Response('nothing here  Airflow-win-x64.exe\n')]]
+  for (const [what, list] of lists) {
+    const dir = tmp(), asked: string[] = []
+    await assert.rejects(download(r, dir, () => {}, async (url) => { asked.push(String(url)); return String(url).endsWith('SHA256SUMS.txt') ? list() : new Response('a program') }), /could not check/, what)
+    assert.deepEqual(asked, [r.sums], what); assert.deepEqual(readdirSync(dir), [], what)
+  }
+  const bare: typeof fetch = async () => Response.json({ tag_name: 'v0.10.0', assets: names.slice(0, 3).map((name) => ({ name, browser_download_url: HOME + name })) })
+  assert.equal(await look('0.2.0', 'win32', 'x64', bare), null, 'a release without the list is not offered')
 })
