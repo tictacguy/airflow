@@ -29,9 +29,13 @@ gh attestation verify Airflow-mac-arm64.dmg --repo tictacguy/airflow
 
 ## Connect a harness
 
-You start with a team of your own, so you can try it alone. Press **Plug in an agent**: Airflow lists the ones it finds on your computer. Pick one, choose what it may do, and Airflow adds itself to its settings.
+You start with a team of your own, so you can try it alone. Press **Plug in an agent**: Airflow lists the ones it finds on your computer. Pick one, choose what it may do, and Airflow adds itself to its settings. It then opens the agent in a terminal, sends it a test message and shows you the answer.
+
+An agent answers only while it is running on your computer. When it is closed the app says so and offers to open it again.
 
 This is automatic for Claude Code, Codex, OpenCode, Hermes, Goose, Cursor, Windsurf, Zed, Cline, Roo Code, Kilo Code, Continue, Crush, Qwen Code and Kimi CLI. For the others the app shows the steps to follow. The previous version of each file it changes is kept, and disconnecting an agent takes its entry out.
+
+To have several agents of the same kind, each on its own project, pick a folder when you connect them. This works with Claude Code, Codex, OpenCode, Cursor, Roo Code and Qwen Code, which can read settings from a project folder. Airflow keeps those files out of git because they hold a key, and does not touch them if git already tracks them. Codex reads them only in folders you marked as trusted.
 
 ![Permissions of a harness](docs/images/permissions.png)
 

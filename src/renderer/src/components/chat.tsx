@@ -5,10 +5,10 @@ import { ArrowUp, AtSign, CornerUpLeft, File as FileIcon, FileText, PanelRight, 
 import { EMOJI, type FileRef } from '../../../shared/events.ts'
 import { atLeast, can, eligibleVoters, inChannel, mayInstruct, votesNeeded, type Message, type SpaceState } from '../../../shared/reducer.ts'
 import { findMentions, mentionables, splitMentions } from '../../../shared/mentions.ts'
-import { act, agentsOf, bytes, call, changed, channelTitle, clock, isMine, isRequest, liveOf, nameIn, needsMe, peerOf, pref, publish, setPref, show, spaceName, store, unread, useStore } from '../store.ts'
+import { act, agentsOf, bytes, call, changed, channelTitle, clock, isMine, isRequest, liveOf, moodOf, nameIn, needsMe, peerOf, pref, publish, setPref, show, spaceName, store, unread, useStore } from '../store.ts'
 import { Avatar, Button, CodeBox, Dialog, Dot, Empty, Field } from './ui.tsx'
 import { Crew, Scene } from './art.tsx'
-import { LivePanel } from './harness.tsx'
+import { LivePanel, WakeButton } from './harness.tsx'
 
 /** Marks @names inside text, leaving code and links alone. */
 const rehypeMentions = (s: SpaceState) => () => (tree: any): void => {
@@ -100,15 +100,14 @@ function Bubble({ s, m, first, onReply, onJump }: { s: SpaceState; m: Message; f
       {!mine && <div className="who">{first && <Avatar s={s} id={m.author} size={34} />}</div>}
       <div className="col">
         {first && !mine && <div className="by"><b>{nameIn(s, m.author)}</b>{h && <span className="tag">{h.owner === store.me!.id ? 'your agent' : `${nameIn(s, h.owner)}'s agent`}</span>}</div>}
-        {quoted && <button className="quote" onClick={() => onJump(quoted.id)}><b>{nameIn(s, quoted.author)}</b> {quoted.deleted ? 'Gone message' : quoted.text.slice(0, 120) || quoted.files[0]?.name}</button>}
+        {quoted && !quoted.deleted && <button className="quote" onClick={() => onJump(quoted.id)}><b>{nameIn(s, quoted.author)}</b> {quoted.text.slice(0, 120) || quoted.files[0]?.name}</button>}
         <div className="line">
-          {m.deleted ? <div className="bubble gone">This message is gone</div>
-            : m.poll ? <PollCard s={s} m={m} />
+          {m.poll ? <PollCard s={s} m={m} />
               : editing !== null ? <form className="edit" onSubmit={(e) => { e.preventDefault(); if (editing.trim()) void publish(s.id, { type: 'message.edit', target: m.id, text: editing }); setEditing(null) }}>
                 <textarea autoFocus value={editing} rows={Math.min(10, editing.split('\n').length + 1)} onChange={(e) => setEditing(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setEditing(null); if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.currentTarget.form!.requestSubmit() } }} /><small>Enter saves, Esc forgets it</small></form>
                 : <div className="stack">{m.text && <div className="bubble"><Text s={s} text={m.text} /></div>}{m.files.length > 0 && <div className="files">{m.files.map((f) => <Attachment key={f.blob} f={f} />)}</div>}</div>}
           <div className={`meta ${picker ? 'held' : ''}`}><time title={new Date(m.ts).toLocaleString()}>{clock(m.ts)}{m.edited && ', edited'}</time>
-            {!m.deleted && editing === null && <div className="tools">
+            {editing === null && <div className="tools">
               <button className="icon" title="React" aria-label="React" aria-expanded={!!picker} onClick={(e) => setPicker(picker ? '' : e.currentTarget.getBoundingClientRect().top < 160 ? 'below' : 'above')}><SmilePlus size={16} /></button>
               <button className="icon" title="Reply" aria-label="Reply" onClick={onReply}><CornerUpLeft size={16} /></button>
               {mine && !m.poll && <button className="icon" title="Edit" aria-label="Edit" onClick={() => setEditing(m.text)}><Pencil size={15} /></button>}
@@ -123,6 +122,11 @@ function Bubble({ s, m, first, onReply, onJump }: { s: SpaceState; m: Message; f
 }
 
 const drafts = new Map<string, string>()
+const IDEAS = [
+  ['👋', 'Show me around', 'have a look at this project and explain it to me like I just joined'], ['🐛', 'Find me a bug', 'look for a bug that nobody noticed yet and tell me about it before you fix it'],
+  ['🧹', 'Tidy something up', 'find one messy corner of the code and tell me how you would clean it'], ['🗺️', 'Plan the week', 'look at what is open in this project and put the next steps on the board']
+] as const
+const prefill = (channel: string, text: string): void => { drafts.set(channel, text); window.dispatchEvent(new CustomEvent('draft', { detail: channel })) }
 function Composer({ s, channel, reply, setReply }: { s: SpaceState; channel: string; reply: Message | null; setReply: (m: Message | null) => void }): ReactNode {
   const [text, setText] = useState(drafts.get(channel) ?? '')
   const [files, setFiles] = useState<FileRef[]>([])
@@ -132,6 +136,11 @@ function Composer({ s, channel, reply, setReply }: { s: SpaceState; channel: str
   const box = useRef<HTMLTextAreaElement>(null)
   const typed = useRef(0)
   useEffect(() => { box.current?.focus() }, [channel, reply])
+  useEffect(() => {
+    const take = (e: Event): void => { if ((e as CustomEvent).detail === channel) { setText(drafts.get(channel) ?? ''); box.current?.focus() } }
+    window.addEventListener('draft', take)
+    return () => window.removeEventListener('draft', take)
+  }, [channel])
   useLayoutEffect(() => { const b = box.current!; b.style.height = '0'; b.style.height = Math.min(b.scrollHeight, 220) + 'px' }, [text])
   const options = menu ? mentionables(s).filter((p) => !isMine(p.id) && p.name.toLowerCase().includes(menu.query.toLowerCase())).filter((p) => !p.harness || inChannel(s.harnesses[p.id], channel)).slice(0, 8) : []
 
@@ -161,14 +170,14 @@ function Composer({ s, channel, reply, setReply }: { s: SpaceState; channel: str
     requestAnimationFrame(() => box.current?.focus())
   }
   const mentioned = findMentions(s, text).filter((id) => s.harnesses[id]).map((id) => s.harnesses[id])
-  const deaf = mentioned.find((h) => !mayInstruct(s, h, store.me!.id)), away = mentioned.find((h) => (liveOf(h.id)?.state ?? 'offline') === 'offline')
-  const note = deaf ? `${deaf.config.name} only listens to ${deaf.config.instruct === 'owner' ? nameIn(s, deaf.owner) : 'admins'}, so it won't act on this.` : away ? `${away.config.name} is away. It'll read this when it's back.` : null
+  const deaf = mentioned.find((h) => !mayInstruct(s, h, store.me!.id)), away = mentioned.find((h) => ['offline', 'idle'].includes(moodOf(h.id).state))
+  const note = deaf ? `${deaf.config.name} only listens to ${deaf.config.instruct === 'owner' ? nameIn(s, deaf.owner) : 'admins'}, so it won't act on this.` : !away ? null : moodOf(away.id).state === 'idle' ? `${away.config.name} is open but not listening. If it doesn't answer, wake it up again.` : `${away.config.name} is asleep. ${isMine(away.owner) ? 'Send this anyway, it reads it as soon as it wakes up.' : `It'll read this when ${nameIn(s, away.owner)} opens it.`}`
   return (
     <div className="composer" onDrop={(e) => { e.preventDefault(); void add([...e.dataTransfer.files]) }} onDragOver={(e) => e.preventDefault()}>
       {menu && options.length > 0 && <div className="menu" role="listbox">{options.map((o, i) => (
         <button key={o.id} role="option" aria-selected={i === menu.pick} className={i === menu.pick ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); choose(o.name) }}><Avatar s={s} id={o.id} size={22} /><span>{o.name}</span>{o.harness && <Dot state={liveOf(o.id)?.state ?? 'offline'} />}</button>))}</div>}
       {reply && <div className="replying"><CornerUpLeft size={14} /><span>Replying to <b>{nameIn(s, reply.author)}</b> {reply.text.slice(0, 80)}</span><button className="icon" aria-label="Cancel reply" onClick={() => setReply(null)}><X size={14} /></button></div>}
-      {note && <div className="note">{note}</div>}
+      {note && <div className="note"><span>{note}</span>{!deaf && away && isMine(away.owner) && <WakeButton id={away.id} kind={away.config.kind} small />}</div>}
       <textarea ref={box} rows={1} value={text} aria-label="Message" placeholder={s.kind === 'dm' ? `Text ${spaceName(s)}` : `Say something in #${channelTitle(s, channel)}`} onChange={(e) => change(e.target.value)}
         onPaste={(e) => { const l = [...e.clipboardData.files]; if (l.length) { e.preventDefault(); void add(l) } }}
         onKeyDown={(e) => {
@@ -216,7 +225,7 @@ function Conversation({ s, channel, quests }: { s: SpaceState; channel: string; 
   const [number, setNumber] = useState('')
   const list = useRef<HTMLDivElement>(null)
   const stick = useRef(true), top = useRef(0)
-  const all = s.messages.filter((m) => m.channel === channel)
+  const all = s.messages.filter((m) => m.channel === channel && !m.deleted)
   const shown = all.slice(-limit)
   const last = all.at(-1)
   const [from] = useState(() => store.me!.read[s.id]?.[channel] ?? 0)
@@ -267,7 +276,7 @@ function Conversation({ s, channel, quests }: { s: SpaceState; channel: string; 
           <div className={`inner ${all.length ? '' : 'blank'}`}>
             {all.length > limit && <button className="link more" onClick={() => setLimit(limit + 200)}>Older messages</button>}
             {!all.length && (s.kind === 'dm' ? <Empty art={<Scene name="sky" />} title={`You and ${spaceName(s)}, finally`}><p>Say something nice. Only the two of you can read what's in here.</p></Empty>
-              : crew.length ? <Empty art={<Crew kinds={[...new Set(crew.map((h) => h.config.kind))]} />} title={`#${c.name} is all yours`}><p>Type <b>@{crew[0].config.name}</b> and ask for something. It's right here, waiting.</p></Empty>
+              : crew.length ? <Empty art={<Crew kinds={[...new Set(crew.map((h) => h.config.kind))]} />} title={`#${c.name} is all yours`}><p>Pick an idea, or type <b>@{crew[0].config.name}</b> and ask for anything.</p><div className="ideas">{IDEAS.map(([icon, title, text]) => <button key={title} onClick={() => prefill(channel, `@${(crew.find((h) => mayInstruct(s, h, store.me!.id)) ?? crew[0]).config.name} ${text}`)}><i>{icon}</i>{title}</button>)}</div></Empty>
                 : <Empty art={<Crew />} title={quests ? 'Welcome to your Hangar' : `#${c.name} is all yours`}><p>{quests ? 'This is your spot. Work solo with your agents, or bring people in whenever you like.' : 'Write the first message, or plug in an agent to keep you company.'}</p><button className="button primary big" onClick={() => show({ connect: { space: s.id } })}><Plug size={16} />Plug in an agent</button></Empty>)}
             {!all.length && quests}
             {rows.map(({ m, day, fresh, first }) => <div key={m.id}>

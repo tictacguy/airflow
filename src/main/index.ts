@@ -12,7 +12,8 @@ import { HarnessHost } from './harness-host.ts'
 import { Monitor } from './monitor.ts'
 import { mimeOf } from './tools.ts'
 import { DEFAULT_RELAY, Vault } from './vault.ts'
-import { connect, detect, disconnect, starter, type Machine } from './connect.ts'
+import { connect, detect, disconnect, seated, starter, type Machine } from './connect.ts'
+import { download, look, type Release } from './update.ts'
 import { bodySchema, fileSchema, harnessConfigSchema } from '../shared/events.ts'
 import { guide, HELLO } from '../shared/harnesses.ts'
 import { eligibleVoters } from '../shared/reducer.ts'
@@ -31,6 +32,7 @@ let github: GitHub
 let host: HarnessHost | null = null
 let hostError: string | null = null
 let pendingLink: string | null = null
+let release: Release | null = null
 const send = (p: Push): void => { if (win && !win.isDestroyed()) win.webContents.send('push', p) }
 
 function me(): Me | null {
@@ -88,6 +90,8 @@ function takeLink(link: string | undefined): void {
 
 const E = (): Engine => { if (!engine) throw new Error('not ready'); return engine }
 const text = z.string()
+/** Scripts that take pictures run hidden: they must not open terminals or installers on somebody's screen. */
+const openFile = (file: string): Promise<string> => (process.env.AIRFLOW_HIDDEN ? Promise.resolve('') : shell.openPath(file))
 const base = (): string => `http://127.0.0.1:${E().data.port}`
 const machine = (): Machine => ({ home: process.env.AIRFLOW_HOME ?? homedir(), platform: process.platform, env: process.env, data: app.getPath('userData') })
 async function wire(id: string): Promise<string[]> {
@@ -146,7 +150,11 @@ const api: Record<string, (...a: any[]) => unknown> = {
   },
 
   pickFolder: async () => (await dialog.showOpenDialog(win!, { properties: ['openDirectory'] })).filePaths[0] ?? null,
-  createHarness: (name, kind, dir: string | null, strict) => E().createHarness(text.parse(name), text.parse(kind), dir && existsSync(dir) ? dir : null, strict === true).id,
+  createHarness: (name, kind, dir: string | null, strict) => {
+    const folder = dir && existsSync(dir) ? dir : null, there = seated(machine(), text.parse(kind), folder, E().data.harnesses)
+    if (there) throw new Error(folder ? `${there.name} already works in that folder. Pick another one` : `${there.name} already has that seat. Pick a project folder for this one`)
+    return E().createHarness(text.parse(name), text.parse(kind), folder, strict === true).id
+  },
   detect: () => detect(machine()),
   connect: (id) => wire(text.parse(id)),
   strict: async (id, on) => { const h = E().harness(text.parse(id)); h.strict = on === true; vault.save(); if (h.auto) await wire(h.id); pushMe() },
@@ -154,7 +162,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
     const s = starter(machine(), E().harness(text.parse(id)))
     if (!s) throw new Error('open it yourself and send it the hello message')
     if (s.pasted) clipboard.writeText(HELLO)
-    const problem = await shell.openPath(s.file)
+    const problem = await openFile(s.file)
     if (problem) throw new Error(problem)
     return s.pasted
   },
@@ -168,6 +176,13 @@ const api: Record<string, (...a: any[]) => unknown> = {
   },
   guide: (id) => { const h = E().harness(text.parse(id)); return guide(h.kind, base(), h.token, !!h.strict) },
   diff: (id, path) => monitor.diff(text.parse(id), text.parse(path)),
+  // Shows a changed file, or the project folder, in Finder or Explorer. It never opens the file itself.
+  reveal: (id, path: string | null) => {
+    const h = E().harness(text.parse(id))
+    if (!h.dir) throw new Error('it has no project folder')
+    if (path !== null && !monitor.snapshot(h.id).files.some((f) => f.path === path)) throw new Error('this file has no changes')
+    shell.showItemInFolder(path === null ? h.dir : join(h.dir, path))
+  },
 
   repo: (repo, force) => github.load(text.parse(repo), force === true),
   githubToken: async (token: string | null) => { const login = await github.setToken(token?.trim() || null); pushMe(); return login },
@@ -187,10 +202,16 @@ const api: Record<string, (...a: any[]) => unknown> = {
   },
   recoveryKey: () => E().data.seed.match(/.{1,6}/g)!.join(' '),
   safetyNumber: (id) => safetyNumber(E().me.id, text.parse(id)),
-  latestVersion: async () => {
-    const r = await fetch('https://api.github.com/repos/tictacguy/airflow/releases/latest', { headers: { 'user-agent': 'airflow-desktop' } })
-    return r.ok ? ((await r.json()) as { tag_name: string }).tag_name.replace(/^v/, '') : null
-  }
+  checkUpdate: async () => { release = await look(app.getVersion(), process.platform, process.arch); return release?.version ?? null },
+  getUpdate: async () => {
+    if (!release) throw new Error('you already have the latest one')
+    const file = await download(release, join(app.getPath('userData'), 'updates'), (percent) => send({ t: 'update', percent }))
+    const problem = await openFile(file)
+    if (problem) throw new Error(problem)
+    // The Windows installer replaces the app on its own. On a Mac people drag it, and that needs the app to be closed.
+    if (process.platform === 'win32') setTimeout(() => app.quit(), 800)
+  },
+  quit: () => { setTimeout(() => app.quit(), 100) }
 }
 ipcMain.handle('call', async (e, name: string, ...args: unknown[]) => {
   if (e.senderFrame !== win?.webContents.mainFrame) return { error: 'not allowed' }

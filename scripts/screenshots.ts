@@ -90,9 +90,16 @@ try {
   await a.getByRole('button', { name: 'Codex' }).click()
   await a.getByRole('radio', { name: 'Everybody' }).first().click()
   await shot(a, 'permissions')
-  await a.getByRole('button', { name: 'Plug it in' }).click()
-  await a.getByText('All wired up!').waitFor(); await shot(a, 'wired')
-  await a.getByRole('button', { name: 'I\'ll finish later' }).click()
+  await a.getByRole('button', { name: 'Plug it in and test it' }).click()
+  await a.getByText('just opened in a terminal').waitFor(); await shot(a, 'wired')
+  // The agent comes in, hears the silly message and answers, like a real one does.
+  const guest = (await call(a, 'boot')).me.harnesses.at(-1).id, key = JSON.stringify(await call(a, 'guide', guest)).match(/af_[\w-]+/)![0]
+  const guestCall = async (n: string, x: unknown = {}): Promise<any> => (await fetch(`http://127.0.0.1:47802/api/${n}`, { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: JSON.stringify(x) })).json()
+  await guestCall('get_context')
+  const joke = await guestCall('wait_for_messages', { timeout_seconds: 10 }); await shot(a, 'testing')
+  await guestCall('send_message', { reply_to: joke.messages[0].id, text: 'Pineapple. Controversial, but I bring people together.' })
+  await a.getByText('Connected and tested').waitFor(); await shot(a, 'tested')
+  await a.getByRole('button', { name: 'Take me to the chat' }).click(); await a.getByText('#general is all yours').waitFor(); await shot(a, 'ideas')
   if (process.argv[2]) {
     await a.getByRole('button', { name: 'Plug in an agent' }).first().click()
     await a.getByRole('button', { name: 'Warp' }).click(); await a.getByRole('button', { name: 'Next', exact: true }).click(); await a.getByText('Or paste it all at once').waitFor(); await shot(a, 'guide')

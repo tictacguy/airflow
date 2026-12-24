@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import type { Body, HarnessLive } from '../../shared/events.ts'
 import type { Boot, Me, Push, SpaceDump } from '../../shared/ipc.ts'
 import { apply, emptySpace, eligibleVoters, type Message, type SpaceState } from '../../shared/reducer.ts'
+import type { Found } from '../../main/connect.ts'
 
 declare global { interface Window { airflow: { call: (n: string, ...a: unknown[]) => Promise<{ ok?: any; error?: string }>; on: (f: (p: Push) => void) => void } } }
 
@@ -16,7 +17,11 @@ export const store = {
   view: { at: 'inbox', filter: 'all', open: null } as View, link: null as string | null, toast: null as { text: string; bad: boolean } | null,
   device: null as { userCode: string; url: string } | null,
   /** Windows that can be opened from many places. */
-  connect: null as { space: string | null; kind?: string } | null, add: false, settings: false, tour: false,
+  connect: null as { space: string | null; kind?: string } | null, add: false, settings: false, tour: false, jump: false,
+  /** Agents that live on this computer. Null until somebody looked. */
+  found: null as Found[] | null,
+  /** A newer Airflow, and how much of it is here. Null percent means that nobody asked for it yet. */
+  update: null as { version: string; percent: number | null; ready: boolean } | null,
   /** True right after an account is created: the app then helps with the first agent. */
   fresh: false
 }
@@ -46,10 +51,21 @@ export async function act<T>(work: Promise<T>): Promise<T | undefined> {
   try { return await work } catch (e) { toast((e as Error).message, true); return undefined }
 }
 export const publish = (space: string, body: Body): Promise<string | undefined> => act(call<string>('publish', space, body))
-export const show = (patch: Partial<Pick<typeof store, 'connect' | 'add' | 'settings' | 'tour' | 'fresh'>>): void => { Object.assign(store, patch); changed() }
+export const show = (patch: Partial<Pick<typeof store, 'connect' | 'add' | 'settings' | 'tour' | 'fresh' | 'jump' | 'update'>>): void => { Object.assign(store, patch); changed() }
 /** Small choices about how the window looks. They stay on this computer. */
 export const pref = (key: string, fallback: boolean): boolean => { const v = localStorage.getItem(key); return v === null ? fallback : v === '1' }
 export function setPref(key: string, on: boolean): void { localStorage.setItem(key, on ? '1' : '0'); changed() }
+/** Looks for agents on this computer. The last answer stays on screen in the meantime. */
+export const scan = (): Promise<void> => call<Found[]>('detect').then((f) => { store.found = f }, () => { store.found ??= [] }).then(changed)
+/** A bit of paper in the air, for things that went well. */
+export function celebrate(): void {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || document.hidden) return
+  const box = document.createElement('div'); box.className = 'paper'; box.setAttribute('aria-hidden', 'true')
+  const colors = ['#ff7a45', '#3b82f6', '#f2b705', '#ff5c88', '#2fa36b', '#8b5cf6']
+  for (let i = 0; i < 46; i++) { const b = document.createElement('i'); b.style.cssText = `left:${50 + (Math.random() - 0.5) * 26}%;background:${colors[i % 6]};--x:${(Math.random() - 0.5) * 760}px;--y:${-120 - Math.random() * 380}px;--r:${Math.random() * 900 - 450}deg;animation-delay:${Math.random() * 0.12}s`; box.append(b) }
+  // A dialog sits above everything else, so the paper has to fly inside it.
+  (document.querySelector('dialog[open]') ?? document.body).append(box); setTimeout(() => box.remove(), 2400)
+}
 export function go(view: View): void { store.view = view; changed() }
 
 function load(d: SpaceDump): void {
@@ -69,6 +85,8 @@ export async function start(): Promise<void> {
     } else if (p.t === 'event') {
       const s = store.spaces.get(p.space)
       // Applying twice is harmless: the reducer ignores ids it has already seen.
+      const b = p.event.body
+      if (s && b.type === 'task.update' && b.patch.column === 'done' && s.tasks[b.task]?.column !== 'done' && Date.now() - p.event.ts < 15_000) celebrate()
       if (s) { apply(s, p.event); if (p.event.body.type === 'message.send') store.typing[p.event.body.channel] = (store.typing[p.event.body.channel] ?? []).filter((t) => t.user !== p.event.author) }
     } else if (p.t === 'live') {
       if (p.live.type === 'harness') store.live[p.live.harness] = { ...p.live, at: Date.now() }
@@ -76,6 +94,7 @@ export async function start(): Promise<void> {
     } else if (p.t === 'link') store.link = p.link
     else if (p.t === 'device') store.device = p
     else if (p.t === 'show') openChannel(p.space, p.channel)
+    else if (p.t === 'update') { if (store.update) store.update = { ...store.update, percent: p.percent } }
     changed()
   })
   const b = await call<Boot>('boot')
@@ -96,6 +115,19 @@ export const liveOf = (id: string): HarnessLive | null => {
   const mine = store.me?.harnesses.some((h) => h.id === id)
   return mine || Date.now() - l.at < 60_000 ? l : { ...l, state: 'offline', text: '' }
 }
+/** One word for what an agent is doing, and what that means in practice. */
+export function moodOf(id: string): { state: HarnessLive['state']; label: string; hint: string } {
+  const state = liveOf(id)?.state ?? 'offline', mine = store.me?.harnesses.find((h) => h.id === id)
+  if (state === 'offline' && mine && !mine.connectedAt) return { state, label: 'Not here yet', hint: 'It is set up, but it never came in. Wake it up once and it\'s here.' }
+  return { state, ...{
+    offline: { label: 'Asleep', hint: mine ? 'Agents answer only while they\'re open on your computer. This one is closed.' : 'Its owner has it closed right now.' },
+    idle: { label: 'Chilling', hint: 'It\'s open, but not listening right now. It may not notice a new message.' },
+    listening: { label: 'All ears', hint: 'It\'s waiting for you to say something.' },
+    working: { label: 'Cooking', hint: 'It\'s busy with a task.' },
+    waiting: { label: 'Needs you', hint: 'It stopped until somebody answers its question.' }
+  }[state] }
+}
+export const folderName = (dir: string | null | undefined): string => dir?.split(/[\\/]/).filter(Boolean).at(-1) ?? ''
 export const nameIn = (s: SpaceState, id: string): string => s.harnesses[id]?.config.name ?? s.members[id]?.name ?? (id === store.me?.id ? store.me.name : 'Someone')
 export const isMine = (id: string): boolean => id === store.me?.id
 export const peerOf = (s: SpaceState): string => s.peers.find((p) => !isMine(p)) ?? s.owner
