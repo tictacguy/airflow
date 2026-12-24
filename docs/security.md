@@ -8,6 +8,7 @@
 - **Membership.** Chat keys are sealed to each member. When somebody leaves or is removed, the key changes. Clients refuse a new key that no admin announced.
 - **Invites.** The secret is in the part of the link after `#`, which browsers do not send. The relay checks a value derived from it.
 - **On your computer.** The local store is encrypted with a key held by Keychain or DPAPI. The harness door listens on `127.0.0.1` only and needs a separate token for each harness.
+- **Other programs' settings.** When you connect a harness, Airflow adds one entry, with that token, to its configuration file. For Claude Code it also adds permission checks to `.claude/settings.local.json` in the project and lists that file in `.git/info/exclude`. The previous version of each file is copied to `backups` in the app's data folder. Disconnecting removes only the entry with that token.
 
 To rule out a swapped identity, compare the safety number in a direct chat over another channel.
 

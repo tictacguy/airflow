@@ -10,5 +10,5 @@ export default defineConfig({
     build: { externalizeDeps: false, rollupOptions: { input: 'src/main/index.ts', external: ['electron', 'bufferutil', 'utf-8-validate'], output: { format: 'es', entryFileNames: 'index.js' } } }
   },
   preload: { build: { externalizeDeps: false, rollupOptions: { input: 'src/preload/index.ts', output: { format: 'cjs', entryFileNames: 'index.cjs' } } } },
-  renderer: { root: 'src/renderer', plugins: [react(), devCsp], build: { rollupOptions: { input: 'src/renderer/index.html' }, assetsInlineLimit: 0 } }
+  renderer: { root: 'src/renderer', plugins: [react(), devCsp], build: { rollupOptions: { input: 'src/renderer/index.html' }, assetsInlineLimit: 0, minify: true } }
 })

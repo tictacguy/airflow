@@ -1,0 +1,204 @@
+// Connects a harness by editing its own configuration, so that nobody has to copy tokens around.
+// It only adds or removes Airflow's entry: comments, order and everything else in the file stay as they are.
+import { execFile } from 'node:child_process'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, delimiter, dirname, join } from 'node:path'
+import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser'
+import { parseDocument } from 'yaml'
+import { HELLO, claudeHooks, entryFor } from '../shared/harnesses.ts'
+import type { LocalHarness } from './vault.ts'
+
+export interface Machine { home: string; platform: NodeJS.Platform; env: NodeJS.ProcessEnv; /** Where backups and start scripts go. */ data: string }
+export interface Found { kind: string; auto: boolean; needsFolder: boolean; starts: boolean }
+type Path = (string | number)[]
+
+// --- finding things on this computer -----------------------------------------
+
+const windows = (m: Machine): boolean => m.platform === 'win32'
+const appData = (m: Machine): string => (windows(m) ? m.env.APPDATA ?? join(m.home, 'AppData/Roaming') : m.platform === 'darwin' ? join(m.home, 'Library/Application Support') : join(m.home, '.config'))
+
+/** Apps opened from the Dock get a short PATH, so the usual install folders are searched as well. */
+export function which(m: Machine, bin: string): string | null {
+  const usual = ['.local/bin', '.opencode/bin', '.bun/bin', '.cargo/bin', '.npm-global/bin', '.volta/bin', 'go/bin'].map((d) => join(m.home, d))
+  const dirs = [...(m.env.PATH ?? '').split(delimiter), ...usual, ...(windows(m) ? [join(appData(m), 'npm')] : ['/opt/homebrew/bin', '/usr/local/bin'])]
+  for (const d of dirs) for (const ext of windows(m) ? ['.exe', '.cmd'] : ['']) {
+    const p = join(d || '.', bin + ext)
+    if (d && existsSync(p) && statSync(p).isFile()) return p
+  }
+  return null
+}
+
+interface Way {
+  bin?: string
+  /** Any of these on disk means that it is installed. */
+  traces: (m: Machine) => string[]
+  /** The files to edit. Only those of an installed variant are returned. */
+  files?: (m: Machine) => string[]
+  /** How to open it with a first message. Without it, the message goes to the clipboard. */
+  args?: (hello: string) => string[]
+}
+const inHome = (...p: string[]) => (m: Machine): string[] => p.map((x) => join(m.home, x))
+const firstExisting = (list: string[]): string[] => [list.find(existsSync) ?? list[0]]
+/** Settings of a VS Code extension, in every editor that has it. */
+const extension = (id: string, file: string) => (m: Machine): string[] =>
+  ['Code', 'Code - Insiders', 'VSCodium', 'Cursor', 'Windsurf'].map((app) => join(appData(m), app, 'User/globalStorage', id)).filter(existsSync).map((d) => join(d, 'settings', file))
+
+export const WAYS: Record<string, Way> = {
+  'claude-code': { bin: 'claude', traces: () => [], args: (t) => [t] },
+  codex: { bin: 'codex', traces: inHome('.codex'), files: inHome('.codex/config.toml'), args: (t) => [t] },
+  opencode: { bin: 'opencode', traces: inHome('.config/opencode'), files: (m) => firstExisting(inHome('.config/opencode/opencode.json', '.config/opencode/opencode.jsonc')(m)), args: (t) => ['--prompt', t] },
+  'hermes-agent': { bin: 'hermes', traces: inHome('.hermes/config.yaml'), files: inHome('.hermes/config.yaml'), args: (t) => ['chat', '-q', t] },
+  goose: { bin: 'goose', traces: inHome('.config/goose'), files: (m) => [windows(m) ? join(appData(m), 'Block/goose/config/config.yaml') : join(m.home, '.config/goose/config.yaml')], args: (t) => ['run', '-s', '-t', t] },
+  cursor: { traces: inHome('.cursor'), files: inHome('.cursor/mcp.json') },
+  windsurf: { traces: inHome('.codeium/windsurf'), files: inHome('.codeium/windsurf/mcp_config.json') },
+  zed: { traces: (m) => [windows(m) ? join(appData(m), 'Zed') : join(m.home, '.config/zed')], files: (m) => [windows(m) ? join(appData(m), 'Zed/settings.json') : join(m.home, '.config/zed/settings.json')] },
+  cline: { bin: 'cline', traces: (m) => [...extension('saoudrizwan.claude-dev', '')(m).map(dirname), join(m.home, '.cline')], files: (m) => [...extension('saoudrizwan.claude-dev', 'cline_mcp_settings.json')(m), ...(existsSync(join(m.home, '.cline')) ? inHome('.cline/data/settings/cline_mcp_settings.json')(m) : [])] },
+  'roo-code': { traces: (m) => extension('rooveterinaryinc.roo-cline', '')(m).map(dirname), files: extension('rooveterinaryinc.roo-cline', 'mcp_settings.json') },
+  'kilo-code': { traces: (m) => extension('kilocode.kilo-code', '')(m).map(dirname), files: extension('kilocode.kilo-code', 'mcp_settings.json') },
+  continue: { traces: inHome('.continue'), files: inHome('.continue/mcpServers/airflow.yaml') },
+  crush: { bin: 'crush', traces: inHome('.config/crush'), files: inHome('.config/crush/crush.json') },
+  'qwen-code': { bin: 'qwen', traces: inHome('.qwen'), files: inHome('.qwen/settings.json') },
+  'kimi-cli': { bin: 'kimi', traces: inHome('.kimi'), files: inHome('.kimi/mcp.json') }
+}
+const present = (m: Machine, w: Way): boolean => !!(w.bin && which(m, w.bin)) || w.traces(m).some(existsSync)
+export const detect = (m: Machine): Found[] => Object.entries(WAYS).filter(([, w]) => present(m, w)).map(([kind, w]) => ({ kind, auto: kind === 'claude-code' || w.files!(m).length > 0, needsFolder: kind === 'claude-code', starts: !!(w.bin && which(m, w.bin)) }))
+
+// --- editing files -----------------------------------------------------------
+
+const read = (file: string): string => (existsSync(file) ? readFileSync(file, 'utf8') : '')
+const name = (m: Machine, file: string): string => (file.startsWith(m.home) ? '~' + file.slice(m.home.length) : file).replaceAll('\\', '/')
+
+/** Keeps a copy of the previous version, then replaces the file in one step. */
+function write(m: Machine, link: string, text: string): void {
+  // Dotfiles are often links into a repository: follow them instead of replacing them.
+  const file = existsSync(link) ? realpathSync(link) : link
+  if (read(file) === text) return
+  mkdirSync(dirname(file), { recursive: true })
+  let mode = 0o600
+  if (existsSync(file)) {
+    mode = statSync(file).mode & 0o777
+    const keep = join(m.data, 'backups'); mkdirSync(keep, { recursive: true, mode: 0o700 })
+    const copy = join(keep, `${new Date().toISOString().replace(/[:.]/g, '-')}-${basename(dirname(file))}-${basename(file)}`)
+    copyFileSync(file, copy); chmodSync(copy, 0o600)
+  }
+  const tmp = `${file}.airflow-tmp`
+  writeFileSync(tmp, text, { mode }); renameSync(tmp, file)
+}
+function readJson(m: Machine, file: string): { text: string; data: any } {
+  const text = read(file), errors: ParseError[] = []
+  const data = text.trim() ? parse(text, errors, { allowTrailingComma: true }) : {}
+  if (errors.length || typeof data !== 'object' || data === null || Array.isArray(data)) throw new Error(`${name(m, file)} has a typo in it, so I left it alone. Fix it and try again.`)
+  return { text: text.trim() ? text : '{}\n', data }
+}
+function setJson(text: string, path: Path, value: unknown): string {
+  const indent = /^\t/m.test(text) ? { insertSpaces: false, tabSize: 1 } : { insertSpaces: true, tabSize: text.match(/^( +)"/m)?.[1].length ?? 2 }
+  return applyEdits(text, modify(text, path, value, { formattingOptions: { ...indent, eol: text.includes('\r\n') ? '\r\n' : '\n' } }))
+}
+const tomlBlock = /^\[mcp_servers\.airflow(\.[^\]]*)?\][^\n]*\n?(?:(?!\s*\[)[^\n]*\n?)*/gm
+
+/** Adds (or, with null, removes) the entry in one file. */
+function edit(m: Machine, kind: string, file: string, entry: ReturnType<typeof entryFor> | null): void {
+  const path = entryFor(kind, '', '')!.path
+  if (kind === 'continue') { if (entry) write(m, file, entry.text); else rmSync(file, { force: true }); return }
+  if (!entry && !existsSync(file)) return
+  if (file.endsWith('.toml')) {
+    const rest = read(file).replace(tomlBlock, '').trimEnd()
+    write(m, file, entry ? `${rest}${rest ? '\n\n' : ''}${entry.text}\n` : rest + '\n')
+  } else if (file.endsWith('.yaml')) {
+    const doc = parseDocument(read(file))
+    if (doc.errors.length) throw new Error(`${name(m, file)} has a typo in it, so I left it alone. Fix it and try again.`)
+    if (entry) doc.setIn(path, doc.createNode(entry.value)); else if (doc.hasIn(path)) doc.deleteIn(path); else return
+    write(m, file, doc.toString({ lineWidth: 0 }))
+  } else {
+    const { text, data } = readJson(m, file)
+    if (!entry && path.reduce((o: any, k) => o?.[k], data) === undefined) return
+    write(m, file, setJson(text, path, entry ? entry.value : undefined))
+  }
+}
+
+// --- Claude Code: its own command for the server, plus the hooks that enforce permissions -----------
+
+function run(m: Machine, bin: string, args: string[], cwd: string): Promise<void> {
+  // A .cmd file only runs through the shell. The arguments are ours: a URL and a base64url token.
+  const cmd = bin.endsWith('.cmd')
+  return new Promise((ok, no) => execFile(cmd ? `"${bin}"` : bin, cmd ? args.map((a) => `"${a}"`) : args, { cwd, timeout: 30_000, env: m.env, shell: cmd, windowsHide: true }, (e, _out, err) => (e ? no(new Error((err || e.message).trim().split('\n')[0])) : ok())))
+}
+type HookEntry = { hooks?: { url?: string }[] }
+const isOurs = (h: HookEntry): boolean => !!h.hooks?.some((x) => /^http:\/\/127\.0\.0\.1:\d+\/hook$/.test(x.url ?? ''))
+const isOurLine = (s: any): boolean => /127\.0\.0\.1:\d+\/statusline/.test(s?.command ?? '')
+function claudeFile(m: Machine, dir: string, base: string, token: string, strict: boolean, on: boolean): void {
+  const file = join(dir, '.claude/settings.local.json')
+  if (!on && !existsSync(file)) return
+  let { text, data } = readJson(m, file)
+  for (const [event, ours] of Object.entries(claudeHooks(base, token, strict))) {
+    const others = ((data.hooks?.[event] ?? []) as HookEntry[]).filter((h) => !isOurs(h))
+    if (on || data.hooks?.[event]) text = setJson(text, ['hooks', event], on ? [...others, ours] : others.length ? others : undefined)
+  }
+  const allow = ((data.permissions?.allow ?? []) as string[]).filter((x) => x !== 'mcp__airflow')
+  if (on || data.permissions?.allow) text = setJson(text, ['permissions', 'allow'], on ? [...allow, 'mcp__airflow'] : allow.length ? allow : undefined)
+  // Plan limits come from the status line. A status line that somebody chose is never replaced.
+  const taken = [data, ...['.claude/settings.json'].flatMap((f) => [join(dir, f), join(m.home, f)]).map((f) => { try { return readJson(m, f).data } catch { return {} } })].some((d) => d.statusLine && !isOurLine(d.statusLine))
+  if (on && !taken && !windows(m)) text = setJson(text, ['statusLine'], { type: 'command', command: `curl -s -m 2 -H 'Authorization: Bearer ${token}' --data-binary @- ${base}/statusline` })
+  if (!on && isOurLine(data.statusLine)) text = setJson(text, ['statusLine'], undefined)
+  write(m, file, text)
+  if (on) keepOutOfGit(dir)
+}
+/** The file holds a token, so it must never be committed. This list is local to the clone. */
+function keepOutOfGit(dir: string): void {
+  const git = join(dir, '.git')
+  if (!existsSync(git) || !statSync(git).isDirectory()) return
+  const file = join(git, 'info/exclude'), line = '.claude/settings.local.json', text = read(file)
+  if (text.split('\n').includes(line)) return
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`)
+}
+
+// --- the three things the app asks for ----------------------------------------
+
+/** Returns what was done, in words. */
+export async function connect(m: Machine, h: LocalHarness, base: string, strict: boolean): Promise<string[]> {
+  const way = WAYS[h.kind]
+  if (!way) throw new Error('this one needs a hand from you')
+  if (h.kind === 'claude-code') {
+    const bin = which(m, 'claude')
+    if (!bin) throw new Error('I cannot find the claude command on this computer')
+    if (!h.dir || !existsSync(h.dir)) throw new Error('pick a project folder first')
+    claudeFile(m, h.dir, base, h.token, strict, true)
+    await run(m, bin, ['mcp', 'remove', '--scope', 'local', 'airflow'], h.dir).catch(() => {})
+    await run(m, bin, ['mcp', 'add', '--scope', 'local', '--transport', 'http', 'airflow', `${base}/mcp`, '--header', `Authorization: Bearer ${h.token}`], h.dir)
+    return [`Added Airflow to Claude Code in ${basename(h.dir)}`, 'Switched on the permission checks']
+  }
+  const files = way.files!(m)
+  if (!files.length) throw new Error('I cannot find where it keeps its settings')
+  for (const f of files) edit(m, h.kind, f, entryFor(h.kind, base, h.token))
+  return files.map((f) => `Added Airflow to ${name(m, f)}`)
+}
+/** Takes out only an entry that carries this harness's token. */
+export async function disconnect(m: Machine, h: LocalHarness): Promise<void> {
+  const way = WAYS[h.kind]
+  if (!way) return
+  if (h.kind === 'claude-code') {
+    if (!h.dir || !read(join(h.dir, '.claude/settings.local.json')).includes(h.token)) return
+    claudeFile(m, h.dir, '', h.token, false, false)
+    const bin = which(m, 'claude')
+    if (bin) await run(m, bin, ['mcp', 'remove', '--scope', 'local', 'airflow'], h.dir).catch(() => {})
+    return
+  }
+  for (const f of way.files!(m)) if (read(f).includes(h.token)) edit(m, h.kind, f, null)
+}
+const quote = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`
+/** Opens the harness in a terminal. It is the harness that runs, in its own window: Airflow only opens the door. */
+export function starter(m: Machine, h: LocalHarness): { file: string; pasted: boolean } | null {
+  const way = WAYS[h.kind], bin = way?.bin && which(m, way.bin)
+  if (!way || !bin || (m.platform !== 'darwin' && !windows(m))) return null
+  const args = way.args?.(HELLO) ?? [], dir = h.dir && existsSync(h.dir) ? h.dir : m.home
+  const folder = join(m.data, 'start'); mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const file = join(folder, h.id + (windows(m) ? '.cmd' : '.command'))
+  // cmd expands % and reads quotes in its own way, so a folder that contains them is refused.
+  if (windows(m) && /["%\r\n]/.test(dir + bin)) return null
+  writeFileSync(file, windows(m)
+    ? `@echo off\r\ncd /d "${dir}"\r\ncall "${bin}" ${args.map((a) => `"${a}"`).join(' ')}\r\n`
+    : `#!/bin/sh\ncd ${quote(dir)} || exit 1\nclear\nexec ${[bin, ...args].map(quote).join(' ')}\n`, { mode: 0o700 })
+  chmodSync(file, 0o700)
+  return { file, pasted: !way.args }
+}

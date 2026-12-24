@@ -14,7 +14,11 @@ export const store = {
   ready: false, me: null as Me | null, status: 'offline', spaces: new Map<string, SpaceState>(), errors: {} as Record<string, string | null>,
   live: {} as Record<string, HarnessLive & { at: number }>, typing: {} as Record<string, { user: string; at: number }[]>,
   view: { at: 'inbox', filter: 'all', open: null } as View, link: null as string | null, toast: null as { text: string; bad: boolean } | null,
-  device: null as { userCode: string; url: string } | null, details: true
+  device: null as { userCode: string; url: string } | null,
+  /** Windows that can be opened from many places. */
+  connect: null as { space: string | null; kind?: string } | null, add: false, settings: false, tour: false,
+  /** True right after an account is created: the app then helps with the first agent. */
+  fresh: false
 }
 let version = 0
 const listeners = new Set<() => void>()
@@ -42,6 +46,10 @@ export async function act<T>(work: Promise<T>): Promise<T | undefined> {
   try { return await work } catch (e) { toast((e as Error).message, true); return undefined }
 }
 export const publish = (space: string, body: Body): Promise<string | undefined> => act(call<string>('publish', space, body))
+export const show = (patch: Partial<Pick<typeof store, 'connect' | 'add' | 'settings' | 'tour' | 'fresh'>>): void => { Object.assign(store, patch); changed() }
+/** Small choices about how the window looks. They stay on this computer. */
+export const pref = (key: string, fallback: boolean): boolean => { const v = localStorage.getItem(key); return v === null ? fallback : v === '1' }
+export function setPref(key: string, on: boolean): void { localStorage.setItem(key, on ? '1' : '0'); changed() }
 export function go(view: View): void { store.view = view; changed() }
 
 function load(d: SpaceDump): void {
@@ -91,8 +99,10 @@ export const liveOf = (id: string): HarnessLive | null => {
 export const nameIn = (s: SpaceState, id: string): string => s.harnesses[id]?.config.name ?? s.members[id]?.name ?? (id === store.me?.id ? store.me.name : 'Someone')
 export const isMine = (id: string): boolean => id === store.me?.id
 export const peerOf = (s: SpaceState): string => s.peers.find((p) => !isMine(p)) ?? s.owner
-export const spaceName = (s: SpaceState): string => (s.kind === 'dm' ? s.members[peerOf(s)]?.name ?? 'New contact' : s.name)
+export const spaceName = (s: SpaceState): string => (s.kind === 'dm' ? s.members[peerOf(s)]?.name ?? 'New friend' : s.name)
 export const isRequest = (s: SpaceState): boolean => s.kind === 'dm' && !s.members[store.me!.id]?.active
+export const teamsOf = (): SpaceState[] => [...store.spaces.values()].filter((s) => s.kind === 'team')
+export const agentsOf = (s: SpaceState): SpaceState['harnesses'][string][] => Object.values(s.harnesses).filter((h) => h.active)
 export const channelsOf = (s: SpaceState): SpaceState['channels'][string][] => Object.values(s.channels).filter((c) => !c.archived)
 export const channelTitle = (s: SpaceState, ch: string): string => (s.kind === 'dm' ? spaceName(s) : s.channels[ch]?.name ?? '')
 export const roomOf = (s: SpaceState, channel: string | null): string | undefined => (channel && s.channels[channel] && !s.channels[channel].archived ? channel : channelsOf(s)[0]?.id)

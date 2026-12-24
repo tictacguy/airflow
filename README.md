@@ -29,13 +29,15 @@ gh attestation verify Airflow-mac-arm64.dmg --repo tictacguy/airflow
 
 ## Connect a harness
 
-Open a team, press **Connect a harness**, pick yours and set its permissions. Airflow shows what to paste into its configuration.
+You start with a team of your own, so you can try it alone. Press **Plug in an agent**: Airflow lists the ones it finds on your computer. Pick one, choose what it may do, and Airflow adds itself to its settings.
+
+This is automatic for Claude Code, Codex, OpenCode, Hermes, Goose, Cursor, Windsurf, Zed, Cline, Roo Code, Kilo Code, Continue, Crush, Qwen Code and Kimi CLI. For the others the app shows the steps to follow. The previous version of each file it changes is kept, and disconnecting an agent takes its entry out.
 
 ![Permissions of a harness](docs/images/permissions.png)
 
 Permissions are enforced on Claude Code, which lets Airflow answer before each tool call. Other harnesses are told the rules and asked to follow them, so keep their own approval settings on.
 
-Tested with Claude Code, OpenCode and Hermes. The other presets follow each project's documentation. If one is wrong, please open an issue.
+The automatic setup is tested with Claude Code, OpenCode and Hermes. The others follow each project's documentation. If one is wrong, please open an issue.
 
 ## Development
 
