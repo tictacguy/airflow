@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startRelay } from '../relay/server.ts'
@@ -10,13 +11,16 @@ import type { HarnessConfig } from '../src/shared/events.ts'
 
 export const plain = { encrypt: (s: string) => Buffer.from(s), decrypt: (b: Buffer) => b.toString() }
 export const tmp = (): string => mkdtempSync(join(tmpdir(), 'airflow-test-'))
+/** Asks the system for a port: on Windows some fixed ones are reserved. */
+const freePort = (): Promise<number> => new Promise((resolve, reject) => {
+  const s = createServer().once('error', reject).listen(0, '127.0.0.1', () => { const { port } = s.address() as AddressInfo; s.close(() => resolve(port)) })
+})
 export async function until<T>(fn: () => T | undefined | false | null, what: string, ms = 8000): Promise<T> {
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 15))) { const v = fn(); if (v) return v }
   throw new Error('timed out: ' + what)
 }
-let nextPort = 48000 + (process.pid % 900) * 10
 export async function world(): Promise<{ user: (name: string, dir?: string) => Promise<Engine>; relayDir: string; port: number; close: () => Promise<void> }> {
-  const port = nextPort++
+  const port = await freePort()
   const relayDir = tmp()
   const relay = await startRelay({ port, dataDir: relayDir, origin: `ws://127.0.0.1:${port}` })
   const engines: Engine[] = [], dirs = [relayDir]
