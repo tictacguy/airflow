@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Check, Copy, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Check, Copy, Maximize2, Minimize2, X } from 'lucide-react'
 import type { SpaceState } from '../../../shared/reducer.ts'
 import type { HarnessLive } from '../../../shared/events.ts'
 import { act, call, isMine, store, toast } from '../store.ts'
@@ -7,14 +7,14 @@ import { act, call, isMine, store, toast } from '../store.ts'
 const logos = import.meta.glob<string>('../assets/harness/*.svg', { eager: true, query: '?url', import: 'default' })
 export const Logo = ({ kind, size = 28 }: { kind: string; size?: number }): ReactNode => {
   const src = logos[`../assets/harness/${kind}.svg`]
-  return <span className="logo" style={{ width: size, height: size, borderRadius: size * 0.28 }}>{src ? <img src={src} alt="" /> : <b>{kind.slice(0, 1).toUpperCase()}</b>}</span>
+  return <span className="logo" style={{ width: size, height: size, borderRadius: size * 0.28, fontSize: size * 0.42 }}>{src ? <img src={src} alt="" width={size} height={size} loading="lazy" decoding="async" draggable={false} /> : <b>{kind.slice(0, 1).toUpperCase()}</b>}</span>
 }
 
 const TINTS = ['#f6c9c9', '#c9dcf6', '#f8dfae', '#cfe8cf', '#dccff3', '#f7cfe3', '#c8e9ea', '#f5d3b8']
 /** A small drawn face, always the same for the same key. */
 export function Face({ id, avatar, size = 28 }: { id: string; avatar?: string | null; size?: number }): ReactNode {
   const box = { width: size, height: size, borderRadius: size * 0.28 }
-  if (avatar) return <img className="face" src={avatar} alt="" style={box} />
+  if (avatar) return <img className="face" src={avatar} alt="" style={box} decoding="async" draggable={false} />
   let h = 2166136261
   for (const ch of id) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0
   const pick = (n: number, shift: number): number => (h >>> shift) % n
@@ -41,17 +41,19 @@ export function Avatar({ s, id, size = 28 }: { s: SpaceState | null; id: string;
   if (h) return <Logo kind={h.config.kind} size={size} />
   return <Face id={id} avatar={isMine(id) ? store.me!.avatar : s?.members[id]?.avatar} size={size} />
 }
-export function TeamMark({ name, id, size = 30 }: { name: string; id: string; size?: number }): ReactNode {
+export function TeamMark({ name, id, avatar, size = 30 }: { name: string; id: string; avatar?: string | null; size?: number }): ReactNode {
+  const box = { width: size, height: size, borderRadius: size * 0.28 }
+  if (avatar) return <img className="face" src={avatar} alt="" style={box} decoding="async" draggable={false} />
   let n = 0
   for (const c of id) n = (n * 31 + c.charCodeAt(0)) >>> 0
-  const color = ['#e8590c', '#1c7ed6', '#2b8a3e', '#c2255c', '#6741d9', '#0b7285', '#b08900'][n % 7]
-  return <span className="mark" style={{ width: size, height: size, borderRadius: size * 0.28, background: color, fontSize: size * 0.42 }}>{[...name.trim()].slice(0, 1).join('').toUpperCase()}</span>
+  const color = ['#c2410c', '#1c6fc4', '#2b7a3b', '#b3224f', '#6741d9', '#0b7285', '#8a6700'][n % 7]
+  return <span className="mark" style={{ ...box, background: color, fontSize: size * 0.42 }}>{[...name.trim()].slice(0, 1).join('').toUpperCase()}</span>
 }
 export const AppMark = ({ size = 28 }: { size?: number }): ReactNode => (
   <svg viewBox="0 0 32 32" width={size} height={size} aria-hidden><path fill="currentColor" d="M9 4h14a7 7 0 0 1 7 7v7a7 7 0 0 1-7 7h-8l-6.4 4.6A1 1 0 0 1 7 28.8V25a7 7 0 0 1-5-7v-7a7 7 0 0 1 7-7Z" /><path className="cut" fill="none" strokeWidth="2.6" strokeLinecap="round" d="M8 11.4h10.2a2.2 2.2 0 1 0-2-3M8 16h14.4M8 20.4h7.6" /></svg>
 )
 
-export const STATE_LABEL: Record<HarnessLive['state'], string> = { offline: 'Offline', idle: 'Idle', listening: 'Listening', working: 'Working', waiting: 'Waiting' }
+export const STATE_LABEL: Record<HarnessLive['state'], string> = { offline: 'Away', idle: 'Chilling', listening: 'All ears', working: 'Cooking', waiting: 'Needs you' }
 export const Dot = ({ state }: { state: HarnessLive['state'] | 'pending' | 'done' }): ReactNode => (
   <svg className={`dot ${state}`} viewBox="0 0 14 14" width="14" height="14" role="img" aria-label={state}>
     {state === 'offline' ? <circle cx="7" cy="7" r="5.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeDasharray="1.6 1.9" />
@@ -62,18 +64,23 @@ export const Dot = ({ state }: { state: HarnessLive['state'] | 'pending' | 'done
   </svg>
 )
 
-export function Dialog({ title, onClose, children, wide, foot }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; foot?: ReactNode }): ReactNode {
+/** `size` fixes the height too, so that a window with tabs or steps stays still while its content changes. */
+export function Dialog({ title, onClose, children, size = '', nav, foot }: { title: ReactNode; onClose: () => void; children: ReactNode; size?: '' | 'wide' | 'steps' | 'tabs'; nav?: ReactNode; foot?: ReactNode }): ReactNode {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => { ref.current?.showModal() }, [])
   return (
-    <dialog ref={ref} className={wide ? 'wide' : ''} aria-label={title} onCancel={(e) => { e.preventDefault(); onClose() }} onMouseDown={(e) => { if (e.target === ref.current) onClose() }}>
+    <dialog ref={ref} className={size} aria-label={typeof title === 'string' ? title : undefined} onCancel={(e) => { e.preventDefault(); e.stopPropagation(); onClose() }} onMouseDown={(e) => { if (e.target === ref.current) onClose() }}>
+      {nav && <nav className="tabnav">{nav}</nav>}
       <div className="sheet">
-        <header><h2>{title}</h2><button className="icon" aria-label="Close" onClick={onClose}><X size={16} /></button></header>
+        <header><h2>{title}</h2><button className="icon" aria-label="Close" title="Close" onClick={onClose}><X size={17} /></button></header>
         <div className="body">{children}</div>
         {foot && <footer>{foot}</footer>}
       </div>
     </dialog>
   )
+}
+export function Tabs<T extends string>({ value, tabs, onChange }: { value: T; tabs: readonly (readonly [T, string, ReactNode])[]; onChange: (v: T) => void }): ReactNode {
+  return <div role="tablist" aria-orientation="vertical">{tabs.map(([k, label, icon]) => <button key={k} role="tab" aria-selected={k === value} onClick={() => onChange(k)}>{icon}<span>{label}</span></button>)}</div>
 }
 export const Field = ({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }): ReactNode => (
   <label className="field"><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>
@@ -93,14 +100,36 @@ export function Button({ run, children, kind = '', disabled }: { run: () => Prom
   const [busy, setBusy] = useState(false)
   return <button type="button" className={`button ${kind}`} disabled={busy || disabled} onClick={() => { setBusy(true); void act(run()).finally(() => setBusy(false)) }}>{children}</button>
 }
-export const Empty = ({ title, children }: { title: string; children?: ReactNode }): ReactNode => <div className="empty"><h3>{title}</h3>{children}</div>
+/** Code stays on its line and ends with an ellipsis. When something is hidden there is always a way to see all of it. */
+export function CodeBox({ text, copy = true, children, limit = 12 }: { text: string; copy?: boolean; children?: ReactNode; limit?: number }): ReactNode {
+  const ref = useRef<HTMLPreElement>(null)
+  const [open, setOpen] = useState(false), [cut, setCut] = useState(false)
+  useLayoutEffect(() => {
+    const el = ref.current!
+    const look = (): void => { if (!open) setCut(el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) }
+    look()
+    const o = new ResizeObserver(look); o.observe(el)
+    return () => o.disconnect()
+  }, [text, open])
+  return (
+    <div className={`codebox ${open ? 'open' : ''}`}><pre ref={ref} tabIndex={open ? 0 : undefined} style={open ? undefined : { maxHeight: `${limit * 1.55 + 1.6}em` }}>{children ?? text}</pre>
+      {(cut || open || copy) && <div className="codebar">{(cut || open) && <button type="button" className="ghost" onClick={() => setOpen(!open)}>{open ? <Minimize2 size={13} /> : <Maximize2 size={13} />}{open ? 'Fold it' : 'Show it all'}</button>}{copy && <CopyButton text={text} />}</div>}</div>
+  )
+}
+export const CopyLine = ({ text }: { text: string }): ReactNode => <div className="copyline"><code title={text}>{text}</code><CopyButton text={text} /></div>
+export const Empty = ({ title, art, children, small }: { title: string; art?: ReactNode; children?: ReactNode; small?: boolean }): ReactNode => <div className={`empty ${small ? 'small' : ''}`}>{art}<h3>{title}</h3>{children}</div>
+export const PicturePick = ({ children, onPick, className = 'button' }: { children: ReactNode; onPick: (a: string) => void; className?: string }): ReactNode => (
+  <label className={className}>{children}<input type="file" accept="image/*" className="hide" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void pickAvatar(f).then((a) => { if (a) onPick(a) }) }} /></label>
+)
 export async function pickAvatar(file: File): Promise<string | null> {
   try {
     const img = await createImageBitmap(file)
-    const c = document.createElement('canvas'); c.width = c.height = 96
+    const c = document.createElement('canvas'); c.width = c.height = 128
     const side = Math.min(img.width, img.height)
-    c.getContext('2d')!.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 96, 96)
-    return c.toDataURL('image/jpeg', 0.85)
-  } catch { toast('That image cannot be read', true); return null }
+    c.getContext('2d')!.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 128, 128)
+    // A picture travels inside an event, which has a size limit.
+    for (const q of [0.88, 0.7, 0.5]) { const u = c.toDataURL('image/jpeg', q); if (u.length < 23_000) return u }
+    return null
+  } catch { toast('Hmm, I can\'t open that picture. Try another one', true); return null }
 }
 export { call }

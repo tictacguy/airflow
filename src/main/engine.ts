@@ -28,6 +28,7 @@ export class Engine extends EventEmitter<Events> {
   private identities = new Map<string, c.Identity>()
   private dropped = new Map<string, string>()
   private cache: string
+  private homing = false
 
   constructor(vault: Vault) {
     super()
@@ -137,6 +138,14 @@ export class Engine extends EventEmitter<Events> {
     for (const id of [...this.spaces.keys()]) if (!mine.has(id)) this.forget(id)
     await Promise.all(list.map(async (i) => { const s = this.takeKeys(i); if (s) await this.sync(s) }))
     this.emit('local')
+    await this.ensureHome().catch(() => {})
+  }
+  /** Everybody has a team of their own from the first minute, so there is always somewhere to work alone. */
+  private async ensureHome(): Promise<void> {
+    // A space that could not be read yet may well be the one we look for.
+    if (this.homing || [...this.spaces.values()].some((s) => !s.state.owner || (s.state.kind === 'team' && s.state.owner === this.me.id))) return
+    this.homing = true
+    try { await this.createTeam(`${this.data.name.trim().split(/\s+/)[0].slice(0, 60)}'s Hangar`) } finally { this.homing = false }
   }
   private onPush(m: Record<string, unknown>): void {
     if (m.t === 'space' || m.t === 'rotated') {
@@ -292,7 +301,7 @@ export class Engine extends EventEmitter<Events> {
   }
   async leave(id: string): Promise<void> {
     const s = this.space(id)
-    if (s.state.kind === 'team' && s.state.owner === this.me.id) { await this.relay.request('destroy', { space: id }); if (this.spaces.has(id)) this.forget(id); return }
+    if (s.state.kind === 'team' && s.state.owner === this.me.id) { await this.relay.request('destroy', { space: id }); if (this.spaces.has(id)) this.forget(id); await this.ensureHome().catch(() => {}); return }
     if (s.state.members[this.me.id]?.active) await this.publish(id, { type: 'member.leave' })
     await this.relay.request('leave', { space: id })
     this.forget(id)
@@ -326,10 +335,10 @@ export class Engine extends EventEmitter<Events> {
 
   // --- your harnesses ------------------------------------------------------
 
-  createHarness(name: string, kind: string, dir: string | null): LocalHarness {
+  createHarness(name: string, kind: string, dir: string | null, strict = false): LocalHarness {
     const seed = c.newKey()
     const who = c.identity(seed)
-    const h: LocalHarness = { id: who.id, seed, token: 'af_' + c.newKey(), name, kind, dir, cursors: {}, connectedAt: null }
+    const h: LocalHarness = { id: who.id, seed, token: 'af_' + c.newKey(), name, kind, dir, cursors: {}, connectedAt: null, strict }
     this.identities.set(h.id, who)
     this.data.harnesses.push(h)
     this.vault.save()

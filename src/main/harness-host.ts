@@ -45,7 +45,7 @@ export class HarnessHost {
   }
   listen(port: number): Promise<number> {
     return new Promise((resolve, reject) => {
-      this.server.once('error', (e: NodeJS.ErrnoException) => reject(e.code === 'EADDRINUSE' ? new Error(`Port ${port} is used by another program.`) : e))
+      this.server.once('error', (e: NodeJS.ErrnoException) => reject(e.code === 'EADDRINUSE' || e.code === 'EACCES' ? new Error(`Port ${port} is ${e.code === 'EACCES' ? 'reserved by the system' : 'used by another program'}. Choose another one.`) : e))
       this.server.listen(port, '127.0.0.1', () => resolve((this.server.address() as { port: number }).port))
     })
   }

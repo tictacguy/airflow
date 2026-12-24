@@ -1,7 +1,8 @@
 // Electron shell: window, IPC, notifications, links.
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, safeStorage, session, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, session, shell } from 'electron'
 import { existsSync, statSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
 import { b64, identity, newKey, safetyNumber, unb64 } from './crypto.ts'
@@ -11,8 +12,9 @@ import { HarnessHost } from './harness-host.ts'
 import { Monitor } from './monitor.ts'
 import { mimeOf } from './tools.ts'
 import { DEFAULT_RELAY, Vault } from './vault.ts'
+import { connect, detect, disconnect, starter, type Machine } from './connect.ts'
 import { bodySchema, fileSchema, harnessConfigSchema } from '../shared/events.ts'
-import { setupSteps } from '../shared/harnesses.ts'
+import { guide, HELLO } from '../shared/harnesses.ts'
 import { eligibleVoters } from '../shared/reducer.ts'
 import type { Boot, Me, Push, SpaceDump } from '../shared/ipc.ts'
 
@@ -36,7 +38,7 @@ function me(): Me | null {
   const d = engine.data
   return {
     id: engine.me.id, name: d.name, avatar: d.avatar, relay: d.relay, contactLink: engine.contactLink, theme: d.theme, notifications: d.notifications, port: d.port, hostError,
-    harnesses: d.harnesses.map(({ id, name, kind, dir, connectedAt }) => ({ id, name, kind, dir, connectedAt })),
+    harnesses: d.harnesses.map(({ id, name, kind, dir, connectedAt, auto, strict }) => ({ id, name, kind, dir, connectedAt, auto: !!auto, strict: !!strict })),
     github: !!d.githubToken, githubApp: !!GITHUB_CLIENT_ID, read: Object.fromEntries(Object.entries(d.spaces).map(([k, v]) => [k, v.read])), version: app.getVersion(), platform: process.platform
   }
 }
@@ -86,6 +88,14 @@ function takeLink(link: string | undefined): void {
 
 const E = (): Engine => { if (!engine) throw new Error('not ready'); return engine }
 const text = z.string()
+const base = (): string => `http://127.0.0.1:${E().data.port}`
+const machine = (): Machine => ({ home: process.env.AIRFLOW_HOME ?? homedir(), platform: process.platform, env: process.env, data: app.getPath('userData') })
+async function wire(id: string): Promise<string[]> {
+  const h = E().harness(id)
+  const done = await connect(machine(), h, base(), !!h.strict)
+  h.auto = true; vault.save(); pushMe()
+  return done
+}
 /** Everything the window can ask for. Nothing else crosses the bridge. */
 const api: Record<string, (...a: any[]) => unknown> = {
   boot: (): Boot => ({
@@ -136,10 +146,27 @@ const api: Record<string, (...a: any[]) => unknown> = {
   },
 
   pickFolder: async () => (await dialog.showOpenDialog(win!, { properties: ['openDirectory'] })).filePaths[0] ?? null,
-  createHarness: (name, kind, dir: string | null) => E().createHarness(text.parse(name), text.parse(kind), dir && existsSync(dir) ? dir : null).id,
+  createHarness: (name, kind, dir: string | null, strict) => E().createHarness(text.parse(name), text.parse(kind), dir && existsSync(dir) ? dir : null, strict === true).id,
+  detect: () => detect(machine()),
+  connect: (id) => wire(text.parse(id)),
+  strict: async (id, on) => { const h = E().harness(text.parse(id)); h.strict = on === true; vault.save(); if (h.auto) await wire(h.id); pushMe() },
+  startHarness: async (id) => {
+    const s = starter(machine(), E().harness(text.parse(id)))
+    if (!s) throw new Error('open it yourself and send it the hello message')
+    if (s.pasted) clipboard.writeText(HELLO)
+    const problem = await shell.openPath(s.file)
+    if (problem) throw new Error(problem)
+    return s.pasted
+  },
   attach: (space, id, config) => E().attach(text.parse(space), text.parse(id), harnessConfigSchema.parse(config)),
-  deleteHarness: (id) => E().deleteHarness(text.parse(id)),
-  setup: (id, strict) => { const h = E().harness(text.parse(id)); return setupSteps(h.kind, `http://127.0.0.1:${E().data.port}`, h.token, strict === true, process.platform === 'win32') },
+  deleteHarness: async (id) => {
+    const h = E().harness(text.parse(id))
+    // Its token stops working in any case, even when its settings file cannot be cleaned.
+    const left = h.auto ? await disconnect(machine(), h).then(() => null, (e: Error) => e.message) : null
+    await E().deleteHarness(h.id)
+    if (left) throw new Error(`unplugged, but its settings still mention Airflow: ${left}`)
+  },
+  guide: (id) => { const h = E().harness(text.parse(id)); return guide(h.kind, base(), h.token, !!h.strict) },
   diff: (id, path) => monitor.diff(text.parse(id), text.parse(path)),
 
   repo: (repo, force) => github.load(text.parse(repo), force === true),
@@ -151,7 +178,11 @@ const api: Record<string, (...a: any[]) => unknown> = {
     const p = z.object({ theme: z.enum(['system', 'light', 'dark']), notifications: z.boolean(), port: z.number().int().min(1024).max(65535) }).partial().parse(patch)
     const moved = p.port !== undefined && p.port !== E().data.port
     Object.assign(E().data, p); vault.save()
-    if (moved) await openDoor()
+    if (moved) {
+      await openDoor()
+      // Their configuration carries the old address.
+      for (const h of E().data.harnesses) if (h.auto) await wire(h.id).catch(() => {})
+    }
     pushMe()
   },
   recoveryKey: () => E().data.seed.match(/.{1,6}/g)!.join(' '),
@@ -172,8 +203,8 @@ ipcMain.handle('call', async (e, name: string, ...args: unknown[]) => {
 function openWindow(): void {
   const mac = process.platform === 'darwin'
   win = new BrowserWindow({
-    width: 1320, height: 860, minWidth: 900, minHeight: 600, show: false, backgroundColor: '#f1f1f0',
-    ...(mac ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 17 } } : { autoHideMenuBar: true }),
+    width: 1320, height: 860, minWidth: 900, minHeight: 600, show: false, backgroundColor: nativeTheme.shouldUseDarkColors ? '#151515' : '#fafafa',
+    ...(mac ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 12 } } : { autoHideMenuBar: true }),
     webPreferences: { preload: join(import.meta.dirname, '../preload/index.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false }
   })
   // The screenshot script runs in the background, without taking the keyboard from whoever is at the computer.
