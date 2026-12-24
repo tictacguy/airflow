@@ -1,0 +1,20 @@
+# The relay listens on localhost only. Put a reverse proxy with TLS in front of it (see nginx.conf).
+name: airflow
+services:
+  relay:
+    build: .
+    restart: unless-stopped
+    ports: ["127.0.0.1:47810:47810"]
+    environment:
+      RELAY_ORIGIN: ${RELAY_ORIGIN:-wss://airflow-net.it}
+      TRUST_PROXY: "1"
+      MAX_DISK_MB: "20000"
+    volumes: ["data:/data"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 100
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+volumes:
+  data:

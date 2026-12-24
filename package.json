@@ -1,0 +1,52 @@
+{
+  "name": "airflow",
+  "productName": "Airflow",
+  "version": "0.1.0",
+  "description": "Team chat for people and their coding agents. End-to-end encrypted, works with any harness that speaks MCP.",
+  "license": "MIT",
+  "author": "tictacguy",
+  "homepage": "https://tictacguy.github.io/airflow/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tictacguy/airflow.git"
+  },
+  "type": "module",
+  "main": "./out/main/index.js",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "npm run typecheck && electron-vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-timeout=30000 --test-force-exit test/*.test.ts",
+    "relay": "node relay/server.ts",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "dist:win": "npm run build && electron-builder --win --publish never"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "highlight.js": "^11.13.0",
+    "lucide-react": "^1.96.0",
+    "playwright-core": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "remark-gfm": "^4.0.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,0 +1,28 @@
+appId: it.airflow-net.desktop
+productName: Airflow
+copyright: MIT, tictacguy
+directories: { output: dist, buildResources: build }
+files: [out/**, package.json]
+artifactName: Airflow-${os}-${arch}.${ext}
+protocols: [{ name: Airflow, schemes: [airflow] }]
+electronLanguages: [en]
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+mac:
+  category: public.app-category.developer-tools
+  target: [{ target: dmg, arch: [arm64, x64] }, { target: zip, arch: [arm64, x64] }]
+  # No Apple developer account: the app is signed ad hoc, so macOS asks for a confirmation the first time.
+  identity: '-'
+  hardenedRuntime: false
+  gatekeeperAssess: false
+dmg:
+  title: Airflow
+  window: { width: 540, height: 360 }
+  contents: [{ x: 150, y: 170 }, { x: 390, y: 170, type: link, path: /Applications }]
+win:
+  target: [{ target: nsis, arch: [x64] }, { target: zip, arch: [x64] }]
+nsis: { oneClick: true, perMachine: false, deleteAppDataOnUninstall: false }

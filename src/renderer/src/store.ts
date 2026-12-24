@@ -1,0 +1,130 @@
+import { useSyncExternalStore } from 'react'
+import type { Body, HarnessLive } from '../../shared/events.ts'
+import type { Boot, Me, Push, SpaceDump } from '../../shared/ipc.ts'
+import { apply, emptySpace, eligibleVoters, type Message, type SpaceState } from '../../shared/reducer.ts'
+
+declare global { interface Window { airflow: { call: (n: string, ...a: unknown[]) => Promise<{ ok?: any; error?: string }>; on: (f: (p: Push) => void) => void } } }
+
+export type View =
+  | { at: 'inbox'; filter: 'all' | 'mentions' | 'decisions'; open: { space: string; channel: string | null } | null }
+  | { at: 'harnesses' }
+  | { at: 'space'; space: string; tab: 'chat' | 'board' | 'repos' | 'harnesses'; channel: string | null }
+
+export const store = {
+  ready: false, me: null as Me | null, status: 'offline', spaces: new Map<string, SpaceState>(), errors: {} as Record<string, string | null>,
+  live: {} as Record<string, HarnessLive & { at: number }>, typing: {} as Record<string, { user: string; at: number }[]>,
+  view: { at: 'inbox', filter: 'all', open: null } as View, link: null as string | null, toast: null as { text: string; bad: boolean } | null,
+  device: null as { userCode: string; url: string } | null, details: true
+}
+let version = 0
+const listeners = new Set<() => void>()
+let queued = false
+export function changed(): void {
+  if (queued) return
+  queued = true
+  queueMicrotask(() => { queued = false; version++; listeners.forEach((l) => l()) })
+}
+export const useStore = (): typeof store => { useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l) }, () => version); return store }
+
+export async function call<T = any>(name: string, ...args: unknown[]): Promise<T> {
+  const r = await window.airflow.call(name, ...args)
+  if (r.error) throw new Error(r.error)
+  return r.ok as T
+}
+let toastTimer: ReturnType<typeof setTimeout>
+export function toast(text: string, bad = false): void {
+  store.toast = { text: text.charAt(0).toUpperCase() + text.slice(1), bad }
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { store.toast = null; changed() }, bad ? 6000 : 2500)
+  changed()
+}
+/** Runs an action and shows what went wrong, if anything. */
+export async function act<T>(work: Promise<T>): Promise<T | undefined> {
+  try { return await work } catch (e) { toast((e as Error).message, true); return undefined }
+}
+export const publish = (space: string, body: Body): Promise<string | undefined> => act(call<string>('publish', space, body))
+export function go(view: View): void { store.view = view; changed() }
+
+function load(d: SpaceDump): void {
+  const s = emptySpace(d.id)
+  for (const e of d.events) apply(s, e)
+  store.spaces.set(d.id, s); store.errors[d.id] = d.error
+}
+export async function start(): Promise<void> {
+  window.airflow.on((p) => {
+    if (p.t === 'me') store.me = p.me
+    else if (p.t === 'status') store.status = p.status
+    else if (p.t === 'space') load(p.space)
+    else if (p.t === 'gone') {
+      store.spaces.delete(p.space)
+      if (store.view.at === 'space' && store.view.space === p.space) store.view = { at: 'inbox', filter: 'all', open: null }
+      if (store.view.at === 'inbox' && store.view.open?.space === p.space) store.view = { ...store.view, open: null }
+    } else if (p.t === 'event') {
+      const s = store.spaces.get(p.space)
+      // Applying twice is harmless: the reducer ignores ids it has already seen.
+      if (s) { apply(s, p.event); if (p.event.body.type === 'message.send') store.typing[p.event.body.channel] = (store.typing[p.event.body.channel] ?? []).filter((t) => t.user !== p.event.author) }
+    } else if (p.t === 'live') {
+      if (p.live.type === 'harness') store.live[p.live.harness] = { ...p.live, at: Date.now() }
+      else store.typing[p.live.channel] = [...(store.typing[p.live.channel] ?? []).filter((t) => t.user !== p.author), { user: p.author, at: Date.now() }]
+    } else if (p.t === 'link') store.link = p.link
+    else if (p.t === 'device') store.device = p
+    else if (p.t === 'show') openChannel(p.space, p.channel)
+    changed()
+  })
+  const b = await call<Boot>('boot')
+  store.me = b.me; store.status = b.status; store.link = b.link
+  for (const d of b.spaces) if (!store.spaces.has(d.id)) load(d)
+  for (const [id, l] of Object.entries(b.live)) store.live[id] ??= { ...l, at: Date.now() }
+  store.ready = true
+  // Presence and "typing" fade with time, not with events.
+  setInterval(changed, 5000)
+  changed()
+}
+
+// --- reading the state -------------------------------------------------------
+
+export const liveOf = (id: string): HarnessLive | null => {
+  const l = store.live[id]
+  if (!l) return null
+  const mine = store.me?.harnesses.some((h) => h.id === id)
+  return mine || Date.now() - l.at < 60_000 ? l : { ...l, state: 'offline', text: '' }
+}
+export const nameIn = (s: SpaceState, id: string): string => s.harnesses[id]?.config.name ?? s.members[id]?.name ?? (id === store.me?.id ? store.me.name : 'Someone')
+export const isMine = (id: string): boolean => id === store.me?.id
+export const peerOf = (s: SpaceState): string => s.peers.find((p) => !isMine(p)) ?? s.owner
+export const spaceName = (s: SpaceState): string => (s.kind === 'dm' ? s.members[peerOf(s)]?.name ?? 'New contact' : s.name)
+export const isRequest = (s: SpaceState): boolean => s.kind === 'dm' && !s.members[store.me!.id]?.active
+export const channelsOf = (s: SpaceState): SpaceState['channels'][string][] => Object.values(s.channels).filter((c) => !c.archived)
+export const channelTitle = (s: SpaceState, ch: string): string => (s.kind === 'dm' ? spaceName(s) : s.channels[ch]?.name ?? '')
+export const roomOf = (s: SpaceState, channel: string | null): string | undefined => (channel && s.channels[channel] && !s.channels[channel].archived ? channel : channelsOf(s)[0]?.id)
+export function unread(s: SpaceState, channel: string): number {
+  const from = store.me?.read[s.id]?.[channel] ?? 0
+  let n = 0
+  for (let i = s.messages.length - 1; i >= 0 && s.messages[i].seq > from; i--) { const m = s.messages[i]; if (m.channel === channel && !m.deleted && !isMine(m.author)) n++ }
+  return n
+}
+export const needsMe = (s: SpaceState, m: Message): boolean =>
+  !!m.poll && m.poll.status === 'open' && !(store.me!.id in m.poll.votes) && eligibleVoters(s, m.poll, m.author).includes(store.me!.id)
+export interface Conversation { space: SpaceState; channel: string; last: Message | null; unread: number; decisions: number; mentioned: boolean }
+export function conversations(): Conversation[] {
+  const me = store.me!.id
+  return [...store.spaces.values()].flatMap((s) => channelsOf(s).map((c) => {
+    const list = s.messages.filter((m) => m.channel === c.id && !m.deleted)
+    return { space: s, channel: c.id, last: list.at(-1) ?? null, unread: unread(s, c.id), decisions: list.filter((m) => needsMe(s, m)).length, mentioned: list.some((m) => m.mentions.includes(me)) }
+  })).sort((a, b) => (b.last?.ts ?? 0) - (a.last?.ts ?? 0))
+}
+/** Without a channel it opens the first one, as soon as there is one. */
+export function openChannel(space: string, channel: string | null): void {
+  const s = store.spaces.get(space)
+  if (!s) return
+  go(s.kind === 'dm' ? { at: 'inbox', filter: 'all', open: { space, channel } } : { at: 'space', space, tab: 'chat', channel })
+}
+export function ago(ts: number): string {
+  const m = Math.floor((Date.now() - ts) / 60_000)
+  if (m < 1) return 'now'
+  if (m < 60) return `${m}m`
+  if (m < 1440) return `${Math.floor(m / 60)}h`
+  return `${Math.floor(m / 1440)}d`
+}
+export const clock = (ts: number): string => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+export const compact = (n: number): string => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+export const bytes = (n: number): string => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`)

@@ -1,0 +1,27 @@
+# Security
+
+## Design
+
+- **Identity.** A random 32-byte seed gives an Ed25519 signing key and an X25519 key. Your public key is your id. The seed is also your recovery key: whoever has it is you.
+- **Messages.** Every event is signed by its author, then encrypted with AES-256-GCM under the key of the team or direct chat. Signature and encryption are bound to that chat and key epoch. Attachments are encrypted as well.
+- **Rules.** Roles, votes and permissions are checked by every client while it reads the log, not by the relay.
+- **Membership.** Chat keys are sealed to each member. When somebody leaves or is removed, the key changes. Clients refuse a new key that no admin announced.
+- **Invites.** The secret is in the part of the link after `#`, which browsers do not send. The relay checks a value derived from it.
+- **On your computer.** The local store is encrypted with a key held by Keychain or DPAPI. The harness door listens on `127.0.0.1` only and needs a separate token for each harness.
+
+To rule out a swapped identity, compare the safety number in a direct chat over another channel.
+
+## What it does not protect
+
+- **Metadata.** The relay sees public keys, who is in which chat, IP addresses, times and sizes.
+- **Past messages.** There is no forward secrecy. Whoever gets a chat key can read what was encrypted with it, and new members receive the whole history.
+- **Order and delivery.** A hostile relay can delay or withhold events. It cannot forge or read them.
+- **Harnesses.** What you write to an agent goes to its model provider under that provider's terms.
+- **Permissions are a guard rail, not a sandbox.** Commands are classified by pattern, so a script can hide what it does. Only Claude Code is stopped before it acts; other harnesses are asked to comply. If you let others instruct an agent on your machine, run it in a container or under a separate account.
+- **Your computer.** Software running as you may be able to read what you can read.
+
+The design has not had an external audit.
+
+## Report a vulnerability
+
+Please use [private reporting](https://github.com/tictacguy/airflow/security/advisories/new) instead of a public issue.

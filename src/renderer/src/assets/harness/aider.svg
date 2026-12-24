@@ -1,0 +1,16 @@
+<svg fill="#14B014" xmlns="http://www.w3.org/2000/svg" width="200" height="60" viewBox="0 0 200 60"><defs><filter id="glow" x="-40%" y="-30%" width="180%" height="160%"><feGaussianBlur stdDeviation="7 1" result="blur" /><feColorMatrix in="blur" type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0.5 0" result="lighter-blur" /><feComposite in="SourceGraphic" in2="lighter-blur" operator="over" /></filter></defs><style>
+    @font-face {
+      font-family: 'GlassTTYVT220';
+      src: none format('truetype');
+      font-weight: normal;
+      font-style: normal;
+    }
+    .logo-text {
+      font-family: 'GlassTTYVT220', monospace;
+      font-size: 60px;
+      fill: #14b014;
+      text-anchor: middle; /* Center the text horizontally */
+      dominant-baseline: middle; /* Center the text vertically */
+      filter: url(#glow);
+    }
+  </style><text x="100.0" y="37.2" class="logo-text">aider</text></svg>

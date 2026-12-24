@@ -1,0 +1,35 @@
+name: Release
+on:
+  push: { tags: ['v*'] }
+permissions: { contents: read }
+jobs:
+  build:
+    strategy: { matrix: { include: [{ os: macos-latest, script: 'dist:mac' }, { os: windows-latest, script: 'dist:win' }] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    # The attestation proves that a download was built here, from this commit.
+    permissions: { contents: read, id-token: write, attestations: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm test
+      - run: npm run ${{ matrix.script }}
+        env:
+          AIRFLOW_GITHUB_CLIENT_ID: ${{ vars.AIRFLOW_GITHUB_CLIENT_ID }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with: { subject-path: "dist/Airflow-*.*" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: "${{ matrix.os }}", path: "dist/Airflow-*.*", if-no-files-found: error }
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { path: files, merge-multiple: true }
+      - run: cd files && rm -f *.blockmap && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - run: gh release create "$GITHUB_REF_NAME" files/* --draft --repo "$GITHUB_REPOSITORY" --title "Airflow ${GITHUB_REF_NAME#v}" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }
