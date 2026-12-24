@@ -20,7 +20,7 @@ export interface Task {
 }
 export interface Milestone { id: string; title: string; due: string | null }
 export interface SpaceState {
-  id: string; kind: 'team' | 'dm'; name: string; owner: string; peers: string[]; settings: Settings; seq: number; epoch: number
+  id: string; kind: 'team' | 'dm'; name: string; avatar: string | null; owner: string; peers: string[]; settings: Settings; seq: number; epoch: number
   rotations: Record<number, string[]>
   members: Record<string, Member>; channels: Record<string, Channel>; harnesses: Record<string, Harness>
   messages: Message[]; index: Map<string, Message>; tasks: Record<string, Task>; milestones: Record<string, Milestone>
@@ -42,7 +42,7 @@ export const OWNER_APPROVES: DecisionRule = { mode: 'first', quorum: 1, voters: 
 
 export function emptySpace(id: string): SpaceState {
   return {
-    id, kind: 'team', name: '', owner: '', peers: [], settings: DEFAULT_SETTINGS, seq: 0, epoch: 1, rotations: {},
+    id, kind: 'team', name: '', avatar: null, owner: '', peers: [], settings: DEFAULT_SETTINGS, seq: 0, epoch: 1, rotations: {},
     members: {}, channels: {}, harnesses: {}, messages: [], index: new Map(), tasks: {}, milestones: {}, repos: [], seen: new Set()
   }
 }
@@ -126,6 +126,7 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
   'space.update': (s, e, b) => {
     if (!atLeast(s, e.author, 'admin')) return DENIED
     if (b.name) s.name = b.name
+    if (b.avatar !== undefined) s.avatar = b.avatar
     if (b.settings) s.settings = b.settings
   },
   'member.join': (s, e, b) => {

@@ -186,3 +186,31 @@ test('decisions: first vote, quorum, majority, veto, and who may vote', async ()
   await until(() => get(p).result === 2, 'one deny is a veto')
   await assert.rejects(ann.publish(id, { type: 'poll.create', channel: ch, question: 'x', options: ['a', 'b'], detail: '', capability: null, approval: true }), /not allowed/)
 })
+
+test('everybody starts with one team of their own, and gets a new one after deleting it', async () => {
+  const dir = tmp(), ann = await w.user('Ann Lee', dir)
+  const own = (): string[] => [...ann.spaces.values()].filter((s) => s.state.kind === 'team' && s.state.owner === ann.me.id).map((s) => s.id)
+  await until(() => own().length === 1, 'the first team')
+  const [first] = own()
+  assert.equal(ann.space(first).state.name, "Ann's Hangar")
+  ann.stop()
+  const again = await w.user('Ann Lee', dir)
+  await until(() => again.spaces.get(first)?.state.owner === again.me.id, 'the same team after a restart')
+  await new Promise((r) => setTimeout(r, 200))
+  assert.equal([...again.spaces.values()].filter((s) => s.state.owner === again.me.id).length, 1)
+  await again.leave(first)
+  await until(() => [...again.spaces.values()].some((s) => s.id !== first && s.state.owner === again.me.id), 'a new team')
+})
+
+test('only admins change the picture of a team, and it can be removed', async () => {
+  const [ann, bob] = [await w.user('Ann'), await w.user('Bob')]
+  const id = await team(ann, bob), avatar = 'data:image/png;base64,AAAA'
+  await ann.publish(id, { type: 'space.update', avatar })
+  await until(() => bob.space(id).state.avatar === avatar, 'bob sees it')
+  await bob.publish(id, { type: 'space.update', avatar: null }).catch(() => {})
+  await say(bob, id, 'done')
+  await until(() => ann.space(id).state.messages.some((m) => m.text === 'done'), 'ann reads')
+  assert.equal(ann.space(id).state.avatar, avatar)
+  await ann.publish(id, { type: 'space.update', avatar: null })
+  await until(() => bob.space(id).state.avatar === null, 'removed')
+})

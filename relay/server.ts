@@ -324,15 +324,18 @@ export function startRelay(opts: RelayOptions): Promise<{ port: number; close: (
     }
   }, 30_000)
 
-  return new Promise((resolve) => http.listen(opts.port, opts.host ?? '127.0.0.1', () => resolve({
-    port: (http.address() as { port: number }).port,
-    close: async () => {
-      clearInterval(heartbeat)
-      wss.clients.forEach((w) => w.terminate())
-      await new Promise((r) => http.close(r))
-      db.close()
-    }
-  })))
+  return new Promise((resolve, reject) => {
+    wss.once('error', reject) // it passes on the errors of the HTTP server
+    http.listen(opts.port, opts.host ?? '127.0.0.1', () => resolve({
+      port: (http.address() as { port: number }).port,
+      close: async () => {
+        clearInterval(heartbeat)
+        wss.clients.forEach((w) => w.terminate())
+        await new Promise((r) => http.close(r))
+        db.close()
+      }
+    }))
+  })
 }
 
 if (import.meta.main) {

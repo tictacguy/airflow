@@ -54,7 +54,7 @@ const repo = z.string().regex(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/)
 
 const bodies = [
   z.object({ type: z.literal('space.create'), kind: z.enum(['team', 'dm']), name: short, peers: z.array(id).max(2) }),
-  z.object({ type: z.literal('space.update'), name: short.optional(), settings: settingsSchema.optional() }),
+  z.object({ type: z.literal('space.update'), name: short.optional(), avatar: avatar.optional(), settings: settingsSchema.optional() }),
   z.object({ type: z.literal('member.join'), name: short, avatar, boxKey: id }),
   z.object({ type: z.literal('member.update'), name: short, avatar }),
   z.object({ type: z.literal('member.leave') }),
