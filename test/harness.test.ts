@@ -134,15 +134,68 @@ test('Stop hook sends the harness back when messages are waiting', async () => {
 
 test('board, polls and settings: a harness follows the rules of the space', async () => {
   const c = await connect()
-  await call(c, 'create_milestone', { title: 'v1', due: '2027-01-31' })
-  const t = await call(c, 'create_task', { title: 'Write parser', milestone: 'v1', status: 'doing', progress: 40 })
-  assert.equal((await call(c, 'list_tasks')).milestones[0].progress, 40)
-  await call(c, 'update_task', { task: t.id, status: 'done' })
-  assert.equal((await call(c, 'list_tasks')).milestones[0].progress, 100)
+  const made = await call(c, 'update_board', { tasks: [{ title: 'Write parser', goal: 'v1', due: '2027-01-31', status: 'doing', progress: 40 }] })
+  assert.equal(made.milestones[0].progress, 40)
+  // The same title changes the card instead of adding another one.
+  const after = await call(c, 'update_board', { tasks: [{ title: 'write parser', status: 'done' }] })
+  assert.equal(after.milestones[0].progress, 100)
+  assert.equal(after.tasks.length, 1)
+  // Its own to-do list ends up on the board, without holding it back.
+  await post('/hook', { hook_event_name: 'TaskCreated', task_id: '7', task_subject: 'Draw the map' })
+  await post('/hook', { hook_event_name: 'PreToolUse', tool_name: 'TaskUpdate', tool_input: { taskId: '7', status: 'in_progress' } })
+  const card = (): { column: string } | undefined => Object.values(ann.space(id).state.tasks).find((t) => t.title === 'Draw the map')
+  await until(() => card()?.column === 'doing', 'doing')
+  await post('/hook', { hook_event_name: 'TaskCompleted', task_id: '7', task_subject: 'Draw the map' })
+  await until(() => card()?.column === 'done', 'done')
   const s = ann.space(id).state
   await ann.publish(id, { type: 'space.update', settings: { ...s.settings, harness: { ...s.settings.harness, tasks: false } } })
-  await assert.rejects(call(c, 'create_task', { title: 'nope' }), /not allowed/)
+  await assert.rejects(call(c, 'update_board', { tasks: [{ title: 'nope' }] }), /not allowed/)
   await assert.rejects(ann.publish(id, { type: 'space.update', name: 'mine' }, h.id), /not allowed/)
+})
+
+test('an answer carries the work behind it and brings the next message in the same call', async () => {
+  const c = await connect()
+  await say(ann, id, '@claude write the notes', [h.id])
+  const first = await call(c, 'wait_for_messages', { timeout_seconds: 5 })
+  assert.equal(first.context.you, 'claude')
+  await post('/hook', { hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(dir, 'NOTES.md') } })
+  writeFileSync(join(dir, 'NOTES.md'), '# hi\n')
+  const next = call(c, 'send_message', { text: 'done', reply_to: first.messages.at(-1).id, wait: true })
+  await until(() => ann.space(id).state.messages.at(-1)!.text === 'done', 'answer')
+  const work = ann.space(id).state.messages.at(-1)!.work!
+  assert.deepEqual(work.steps.map((x) => x.kind), ['create'])
+  await say(ann, id, '@claude thanks', [h.id])
+  const got = await next
+  assert.equal(got.messages.at(-1).text, '@claude thanks')
+  assert.equal(got.context, undefined)
+})
+
+test('Stop: the job ends, the agent stays in the chat', async () => {
+  monitor.halt(h.id)
+  const hook = async (): Promise<any> => (await post('/hook', { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: 'a' } })).json()
+  assert.equal((await hook()).hookSpecificOutput.permissionDecision, 'deny')
+  await say(ann, id, '@claude something else', [h.id])
+  const c = await connect(); await call(c, 'wait_for_messages', { timeout_seconds: 5 })
+  assert.deepEqual(await hook(), {})
+})
+
+test('a new session takes the place of the old one', async () => {
+  const c = await connect()
+  await post('/hook', { hook_event_name: 'PreToolUse', session_id: 'old', tool_name: 'Read', tool_input: {} })
+  const parked = call(c, 'wait_for_messages', { timeout_seconds: 20 })
+  await until(() => monitor.snapshot(h.id).state === 'listening', 'parked')
+  monitor.replace(h.id)
+  assert.match((await parked).note, /took your place/)
+  assert.equal((await (await post('/hook', { hook_event_name: 'PreToolUse', session_id: 'old', tool_name: 'Read', tool_input: {} })).json() as any).hookSpecificOutput.permissionDecision, 'deny')
+  assert.deepEqual(await (await post('/hook', { hook_event_name: 'PreToolUse', session_id: 'new', tool_name: 'Read', tool_input: {} })).json(), {})
+})
+
+test('checking a tool call takes almost no time', async () => {
+  const times: number[] = []
+  for (let i = 0; i < 60; i++) { const from = performance.now(); await (await post('/hook', { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: `f${i}` } })).json(); times.push(performance.now() - from) }
+  const median = times.sort((a, b) => a - b)[30]
+  console.log(`median hook: ${median.toFixed(2)} ms`)
+  assert.ok(median < 25)
 })
 
 test('files: sent from the working folder only, received on disk', async () => {
@@ -177,7 +230,7 @@ test('live state: working tree is measured, privacy switches are respected', asy
 
 test('plain HTTP API describes itself', async () => {
   const r = (await (await fetch(`http://127.0.0.1:${port}/api`, { headers: { authorization: `Bearer ${h.token}` } })).json()) as { tools: unknown[] }
-  assert.ok(r.tools.length > 15)
+  assert.ok(r.tools.length > 12)
 })
 
 test('command classification', () => {

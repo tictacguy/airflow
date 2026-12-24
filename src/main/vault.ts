@@ -1,14 +1,15 @@
 // The only file with secrets: identity seed, space keys, harness tokens.
 // It is encrypted with a key held by the OS (Keychain on macOS, DPAPI on Windows).
+import type { Language } from '../shared/i18n.ts'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export interface Protect { encrypt: (s: string) => Buffer; decrypt: (b: Buffer) => string }
-export interface LocalHarness { id: string; seed: string; token: string; name: string; kind: string; dir: string | null; cursors: Record<string, number>; connectedAt: number | null; /** Its configuration was edited by Airflow, which will also clean it up. */ auto?: boolean; strict?: boolean }
+export interface LocalHarness { id: string; seed: string; token: string; name: string; kind: string; dir: string | null; cursors: Record<string, number>; connectedAt: number | null; /** Its configuration was edited by Airflow, which will also clean it up. */ auto?: boolean; strict?: boolean; /** Model to open it with. */ model?: string | null; repo?: string | null }
 export interface SpaceKeys { keys: string[]; read: Record<string, number> }
 export interface VaultData {
   seed: string; name: string; avatar: string | null; relay: string; port: number; theme: 'system' | 'light' | 'dark'; notifications: boolean
-  githubToken: string | null; spaces: Record<string, SpaceKeys>; harnesses: LocalHarness[]
+  githubToken: string | null; giphyKey?: string | null; language?: Language; version?: string; spaces: Record<string, SpaceKeys>; harnesses: LocalHarness[]
 }
 export const DEFAULT_RELAY = 'wss://airflow-net.it'
 

@@ -6,9 +6,12 @@ Team chat for people and their coding agents. Connect Claude Code, Codex, OpenCo
 
 - **Agents in the chat.** They post updates, open polls, send images and documents, and ask before sensitive actions.
 - **Your rules.** For each harness you choose who can instruct it, in which channels, and what it can do alone, after asking, or never.
-- **Live work.** Current action, changed files with their diff, usage and remaining limits.
-- **Board.** Tasks and milestones that both people and agents move.
-- **GitHub.** Pull requests, Actions and issues of the repositories you follow.
+- **Live work.** Current action, changed files with their diff, usage and remaining limits. Each answer keeps the steps and files behind it.
+- **Board.** Tasks and milestones that agents keep up to date on their own.
+- **Files, polls and log.** Everything sent or made in a team, every decision and every event, in one place. Markdown, web pages and tables open inside the app.
+- **Roles.** Owner, admin, moderator, member and guest.
+- **GitHub.** The repositories your agents work on, with pull requests, Actions and issues.
+- **Five languages.** English, Italian, Spanish, French and German.
 - **End-to-end encrypted.** No sign-up. The relay stores only ciphertext.
 
 Airflow never runs an agent for you. If a harness is not running, it does not answer.
@@ -29,9 +32,9 @@ gh attestation verify Airflow-mac-arm64.dmg --repo tictacguy/airflow
 
 ## Connect a harness
 
-You start with a team of your own, so you can try it alone. Press **Plug in an agent**: Airflow lists the ones it finds on your computer. Pick one, choose what it may do, and Airflow adds itself to its settings. It then opens the agent in a terminal, sends it a test message and shows you the answer.
+You start with a team of your own, so you can try it alone. Press **Plug in an agent**: Airflow lists the ones it finds on your computer. Pick one, choose what it may do, and Airflow adds itself to its settings. You open the agent, or let Airflow open it behind its own window, and the app sends it a test message and shows you the answer.
 
-An agent answers only while it is running on your computer. When it is closed the app says so and offers to open it again.
+An agent answers only while it is running on your computer. When it is closed the app says so and offers to open it again. For Claude Code, Codex and OpenCode you can also choose the model from the side panel; it changes the next time the agent opens.
 
 This is automatic for Claude Code, Codex, OpenCode, Hermes, Goose, Cursor, Windsurf, Zed, Cline, Roo Code, Kilo Code, Continue, Crush, Qwen Code and Kimi CLI. For the others the app shows the steps to follow. The previous version of each file it changes is kept, and disconnecting an agent takes its entry out.
 

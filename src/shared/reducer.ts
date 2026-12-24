@@ -1,18 +1,18 @@
 // Turns the event log of a space into its current state.
 // This is where authorization lives: the relay cannot read events, so every client applies
 // the same rules to the same ordered log and drops whatever the author was not allowed to do.
-import type { Body, Capability, Column, DecisionRule, FileRef, HarnessConfig, Policy, Role, Settings, SpaceEvent, Verdict } from './events.ts'
+import type { Body, Capability, Column, DecisionRule, FileRef, HarnessConfig, Policy, Role, Settings, SpaceEvent, Verdict, Work } from './events.ts'
 
 export interface Member { id: string; name: string; avatar: string | null; boxKey: string; role: Role; active: boolean }
 export interface Channel { id: string; name: string; topic: string; archived: boolean }
-export interface Harness { id: string; owner: string; config: HarnessConfig; active: boolean }
+export interface Harness { id: string; owner: string; config: HarnessConfig; active: boolean; /** The repository it works on, as it says itself. */ repo: string | null }
 export interface Poll {
   id: string; question: string; options: string[]; detail: string; capability: Capability | null; approval: boolean
   rule: DecisionRule; votes: Record<string, number>; status: 'open' | 'decided' | 'closed'; result: number | null; decidedSeq: number | null
 }
 export interface Message {
   id: string; seq: number; ts: number; author: string; channel: string; text: string; replyTo: string | null
-  mentions: string[]; files: FileRef[]; edited: boolean; deleted: boolean; reactions: Record<string, string[]>; poll: Poll | null
+  mentions: string[]; files: FileRef[]; edited: boolean; deleted: boolean; reactions: Record<string, string[]>; poll: Poll | null; work: Work | null
 }
 export interface Task {
   id: string; title: string; notes: string; column: Column; channel: string | null; assignee: string | null
@@ -24,10 +24,10 @@ export interface SpaceState {
   rotations: Record<number, string[]>
   members: Record<string, Member>; channels: Record<string, Channel>; harnesses: Record<string, Harness>
   messages: Message[]; index: Map<string, Message>; tasks: Record<string, Task>; milestones: Record<string, Milestone>
-  repos: string[]; seen: Set<string>
+  repos: string[]; /** Newest last. */ pins: string[]; seen: Set<string>
 }
 
-const RANK: Record<Role, number> = { member: 0, admin: 1, owner: 2 }
+const RANK: Record<Role, number> = { guest: 0, member: 1, moderator: 2, admin: 3, owner: 4 }
 const STRICT: Record<Verdict, number> = { allow: 0, ask: 1, deny: 2 }
 
 export const DEFAULT_POLICY: Policy = { edit: 'allow', shell: 'allow', network: 'allow', git: 'allow', push: 'ask', destructive: 'ask', deploy: 'ask' }
@@ -43,7 +43,7 @@ export const OWNER_APPROVES: DecisionRule = { mode: 'first', quorum: 1, voters: 
 export function emptySpace(id: string): SpaceState {
   return {
     id, kind: 'team', name: '', avatar: null, owner: '', peers: [], settings: DEFAULT_SETTINGS, seq: 0, epoch: 1, rotations: {},
-    members: {}, channels: {}, harnesses: {}, messages: [], index: new Map(), tasks: {}, milestones: {}, repos: [], seen: new Set()
+    members: {}, channels: {}, harnesses: {}, messages: [], index: new Map(), tasks: {}, milestones: {}, repos: [], pins: [], seen: new Set()
   }
 }
 
@@ -71,7 +71,7 @@ export function mayInstruct(s: SpaceState, h: Harness, author: string): boolean 
   if (other) return h.config.fromHarnesses && other.active
   if (author === h.owner) return true
   if (h.config.instruct === 'owner') return false
-  return atLeast(s, author, h.config.instruct === 'admins' ? 'admin' : 'member')
+  return atLeast(s, author, ({ admins: 'admin', moderators: 'moderator', members: 'member' } as const)[h.config.instruct])
 }
 export const inChannel = (h: Harness, channel: string): boolean => h.config.channels === null || h.config.channels.includes(channel)
 
@@ -133,7 +133,8 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
     if (s.kind === 'dm' && !s.peers.includes(e.author)) return DENIED
     if (s.harnesses[e.author]) return DENIED
     // In a direct chat both people are equals.
-    const role: Role = e.author === s.owner || s.kind === 'dm' ? 'owner' : 'member'
+    // Leaving and coming back is not a way out of being a guest.
+    const role: Role = e.author === s.owner || s.kind === 'dm' ? 'owner' : s.members[e.author]?.role === 'guest' ? 'guest' : 'member'
     s.members[e.author] = { id: e.author, name: b.name, avatar: b.avatar, boxKey: b.boxKey, role, active: true }
   },
   'member.update': (s, e, b) => { Object.assign(s.members[e.author], { name: b.name, avatar: b.avatar }) },
@@ -144,8 +145,10 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
     drop(s, b.user)
   },
   'member.role': (s, e, b) => {
-    if (e.author !== s.owner || b.user === s.owner || !s.members[b.user]?.active) return DENIED
-    s.members[b.user].role = b.role
+    // Everybody hands out only what is below their own place.
+    const t = s.members[b.user], mine = RANK[s.members[e.author].role]
+    if (!t?.active || !atLeast(s, e.author, 'admin') || RANK[t.role] >= mine || RANK[b.role] >= mine) return DENIED
+    t.role = b.role
   },
   'key.rotate': (s, e, b) => {
     if (!atLeast(s, e.author, 'admin') || b.epoch !== e.epoch + 1) return DENIED
@@ -167,7 +170,7 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
     if (!actsInChannel(s, e.author, b.channel)) return DENIED
     if (!b.text.trim() && !b.files.length) return 'empty message'
     if (b.files.length && s.harnesses[e.author] && !s.settings.harness.files) return DENIED
-    push(s, e, { channel: b.channel, text: b.text, replyTo: b.replyTo, mentions: b.mentions, files: b.files, poll: null })
+    push(s, e, { channel: b.channel, text: b.text, replyTo: b.replyTo, mentions: b.mentions, files: b.files, poll: null, work: s.harnesses[e.author] ? b.work ?? null : null })
   },
   'message.edit': (s, e, b) => {
     const m = s.index.get(b.target)
@@ -176,10 +179,16 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
   },
   'message.delete': (s, e, b) => {
     const m = s.index.get(b.target)
-    if (!m || !(ownsMessage(s, m, e.author) || atLeast(s, e.author, 'admin'))) return DENIED
+    if (!m || !(ownsMessage(s, m, e.author) || atLeast(s, e.author, 'moderator'))) return DENIED
     // A deleted request must not stay open and must never read as approved.
     if (m.poll) { m.poll.status = 'closed'; m.poll.result = null; m.poll.decidedSeq = e.seq; m.poll.detail = '' }
-    m.deleted = true; m.text = ''; m.files = []; m.mentions = []; m.reactions = {}
+    m.deleted = true; m.text = ''; m.files = []; m.mentions = []; m.reactions = {}; m.work = null
+    s.pins = s.pins.filter((x) => x !== m.id)
+  },
+  'message.pin': (s, e, b) => {
+    const m = s.index.get(b.target)
+    if (!m || m.deleted || !atLeast(s, e.author, 'member')) return DENIED
+    s.pins = [...s.pins.filter((x) => x !== m.id), ...(b.on ? [m.id] : [])]
   },
   'message.react': (s, e, b) => {
     const m = s.index.get(b.target)
@@ -195,7 +204,7 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
     // Approvals are the safety path, so they work even where harness polls are switched off.
     if (b.approval ? !h : h ? !s.settings.harness.polls : !can(s, e.author, 'createPolls')) return DENIED
     push(s, e, {
-      channel: b.channel, text: b.question, replyTo: null, mentions: [], files: [],
+      channel: b.channel, text: b.question, replyTo: null, mentions: [], files: [], work: null,
       poll: {
         id: e.id, question: b.question, options: b.approval ? APPROVAL_OPTIONS : b.options, detail: b.detail, capability: b.capability, approval: b.approval,
         // The rule is frozen here so that changing the settings never changes an open decision.
@@ -212,7 +221,7 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
   },
   'poll.close': (s, e, b) => {
     const m = s.index.get(b.poll)
-    if (!m?.poll || m.poll.status !== 'open' || !(ownsMessage(s, m, e.author) || atLeast(s, e.author, 'admin'))) return DENIED
+    if (!m?.poll || m.poll.status !== 'open' || !(ownsMessage(s, m, e.author) || atLeast(s, e.author, 'moderator'))) return DENIED
     m.poll.status = 'closed'; m.poll.decidedSeq = e.seq
   },
   'harness.add': (s, e, b) => {
@@ -220,7 +229,7 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
     const known = s.harnesses[b.harness]
     if (known && known.owner !== e.author) return DENIED
     if (nameTaken(s, b.config.name, b.harness)) return 'name taken'
-    s.harnesses[b.harness] = { id: b.harness, owner: e.author, config: b.config, active: true }
+    s.harnesses[b.harness] = { id: b.harness, owner: e.author, config: b.config, active: true, repo: known?.repo ?? null }
   },
   'harness.update': (s, e, b) => {
     const h = s.harnesses[b.harness]
@@ -230,8 +239,12 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
   },
   'harness.remove': (s, e, b) => {
     const h = s.harnesses[b.harness]
-    if (!h?.active || !(h.owner === e.author || atLeast(s, e.author, 'admin'))) return DENIED
+    if (!h?.active || !(h.owner === e.author || atLeast(s, e.author, 'moderator'))) return DENIED
     h.active = false
+  },
+  'harness.repo': (s, e, b) => {
+    if (!s.harnesses[e.author]) return DENIED
+    s.harnesses[e.author].repo = b.repo
   },
   'task.create': (s, e, b) => {
     if (!managesTasks(s, e.author)) return DENIED
@@ -267,13 +280,13 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
 }
 
 const HARNESS_MAY = new Set<Body['type']>([
-  'message.send', 'message.edit', 'message.delete', 'message.react', 'poll.create', 'poll.close',
+  'message.send', 'message.edit', 'message.delete', 'message.react', 'poll.create', 'poll.close', 'harness.repo',
   'task.create', 'task.update', 'task.delete', 'milestone.create', 'milestone.delete'
 ])
 
 function drop(s: SpaceState, user: string): void {
   s.members[user].active = false
-  if (s.members[user].role === 'admin') s.members[user].role = 'member'
+  if (s.members[user].role !== 'guest') s.members[user].role = 'member'
   for (const h of Object.values(s.harnesses)) if (h.owner === user) h.active = false
 }
 function push(s: SpaceState, e: SpaceEvent, m: Omit<Message, 'id' | 'seq' | 'ts' | 'author' | 'edited' | 'deleted' | 'reactions'>): void {

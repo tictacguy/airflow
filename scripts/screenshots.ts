@@ -10,12 +10,16 @@ import electron from 'electron'
 import { startRelay } from '../relay/server.ts'
 
 const out = process.argv[2] ?? 'docs/images'
-const published = ['chat', 'permissions', 'diff', 'board']
+// QUICK=1 skips the first minutes and the empty places, to look at the rest sooner.
+const quick = !!process.env.QUICK
+// SHOW=it takes the pictures in another language. LANE=1 lets a second run work next to the first.
+const show = process.env.SHOW, lane = Number(process.env.LANE ?? 0)
+const published = ['chat', 'permissions', 'diff', 'board', 'viewer', 'files', 'agents'], full = !!process.argv[2]
 mkdirSync(out, { recursive: true })
-const PORT = 47990, relayDir = mkdtempSync(join(tmpdir(), 'airflow-relay-'))
+const PORT = 47990 + lane, relayDir = mkdtempSync(join(tmpdir(), 'airflow-relay-'))
 const relay = await startRelay({ port: PORT, dataDir: relayDir, origin: `ws://localhost:${PORT}` })
 const support = process.platform === 'darwin' ? join(homedir(), 'Library/Application Support') : process.env.APPDATA!
-const profiles = ['demo-a', 'demo-b']
+const profiles = [`demo-a${lane}`, `demo-b${lane}`]
 const clean = (): void => profiles.forEach((p) => rmSync(join(support, `Airflow-${p}`), { recursive: true, force: true }))
 clean()
 const apps: ElectronApplication[] = []
@@ -24,7 +28,7 @@ const home = mkdtempSync(join(tmpdir(), 'airflow-home-')), bin = join(home, '.lo
 mkdirSync(bin, { recursive: true })
 for (const name of ['claude', 'codex', 'opencode', 'goose']) { writeFileSync(join(bin, name), '#!/bin/sh\nexit 0\n'); chmodSync(join(bin, name), 0o755) }
 const open = async (profile: string): Promise<Page> => {
-  const app = await _electron.launch({ executablePath: electron as unknown as string, args: ['.', '--use-mock-keychain', '--force-device-scale-factor=2'], env: { ...process.env, AIRFLOW_PROFILE: profile, AIRFLOW_HIDDEN: '1', AIRFLOW_HOME: home, PATH: [bin, '/usr/bin', '/bin'].join(delimiter) } as Record<string, string> })
+  const app = await _electron.launch({ executablePath: electron as unknown as string, args: ['.', '--use-mock-keychain', '--force-device-scale-factor=2', '-AppleLanguages', '(en)', '--lang=en-US'], env: { ...process.env, AIRFLOW_PROFILE: profile, AIRFLOW_HIDDEN: '1', AIRFLOW_HOME: home, PATH: [bin, '/usr/bin', '/bin'].join(delimiter) } as Record<string, string> })
   apps.push(app)
   const page = await app.firstWindow()
   page.setDefaultTimeout(8000)
@@ -39,18 +43,23 @@ const call = async (p: Page, name: string, ...args: unknown[]): Promise<any> => 
   return r.ok
 }
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
-const shot = async (p: Page, name: string): Promise<void> => { if (!process.argv[2] && !published.includes(name)) return; await sleep(650); await p.screenshot({ path: join(out, name + '.png') }); console.log('shot', name) }
+const shot = async (p: Page, name: string): Promise<void> => { 
+  if (!process.argv[2] && !published.includes(name)) return
+  if (show) await call(p, 'settings', { language: show }).catch(() => {})
+  await sleep(show ? 400 : 650); await p.screenshot({ path: join(out, name + '.png') }); console.log('shot', name)
+  if (show) await call(p, 'settings', { language: 'en' }).catch(() => {})
+}
 
 const project = mkdtempSync(join(tmpdir(), 'tidepool-'))
 const git = (...a: string[]): void => { execFileSync('git', ['-C', project, '-c', 'user.name=demo', '-c', 'user.email=demo@example.com', ...a]) }
 mkdirSync(join(project, 'src/auth'), { recursive: true })
 writeFileSync(join(project, 'src/auth/session.ts'), 'export function readSession(token: string) {\n  return JSON.parse(atob(token))\n}\n')
 writeFileSync(join(project, 'src/routes.ts'), 'export const routes = ["/", "/login"]\n')
-git('init', '-q', '-b', 'main'); git('add', '.'); git('commit', '-qm', 'start'); git('switch', '-qc', 'fix/session-expiry')
+git('init', '-q', '-b', 'main'); git('remote', 'add', 'origin', 'https://github.com/tictacguy/airflow.git'); git('add', '.'); git('commit', '-qm', 'start'); git('switch', '-qc', 'fix/session-expiry')
 
 try {
   const [a, b] = await Promise.all(profiles.map(open))
-  for (const n of [1, 2, 3, 4]) { await sleep(process.argv[2] ? 3000 : 0); await shot(a, `tour-${n}`); await a.getByRole('button', { name: n < 4 ? 'Next' : 'Let\'s go' }).click() }
+  for (const n of [1, 2, 3, 4]) { await sleep(full && !quick ? 3000 : 0); if (!quick) await shot(a, `tour-${n}`); await a.getByRole('button', { name: n < 4 ? 'Next' : 'Let\'s go' }).click() }
   await a.getByPlaceholder('Your name').fill('Marta')
   await shot(a, 'welcome')
   await a.getByText('I already have an account').click()
@@ -61,10 +70,10 @@ try {
   await a.getByText('Later, let me look around').click()
   await a.getByText('Welcome to your Hangar').waitFor(); await shot(a, 'hangar')
   await call(b, 'onboard', 'Rico', null, null, `ws://localhost:${PORT}`)
-  await call(b, 'settings', { port: 47801, theme: 'light' }); await call(a, 'settings', { port: 47802, theme: 'light' })
-  if (process.argv[2]) {
+  await call(b, 'settings', { port: 47801 + lane * 2, theme: 'light' }); await call(a, 'settings', { port: 47802 + lane * 2, theme: 'light' })
+  if (full && !quick) {
     await call(a, 'settings', { theme: 'dark' }); await shot(a, 'hangar-dark')
-    for (const [n, label] of [['board', 'Board'], ['agents', 'Agents'], ['repos', 'Repos']]) { await a.locator('.item', { hasText: label }).first().click(); await shot(a, `empty-${n}-dark`); await call(a, 'settings', { theme: 'light' }); await shot(a, `empty-${n}`); await call(a, 'settings', { theme: 'dark' }) }
+    for (const [n, label] of [['board', 'Board'], ['agents', 'Agents'], ['repos', 'Repos'], ['polls', 'Polls'], ['files', 'Files'], ['log', 'Log']]) { await a.locator('.item', { hasText: label }).first().click(); await shot(a, `empty-${n}-dark`); await call(a, 'settings', { theme: 'light' }); await shot(a, `empty-${n}`); await call(a, 'settings', { theme: 'dark' }) }
     await call(a, 'settings', { theme: 'light' })
     await a.getByRole('button', { name: 'Inbox' }).click(); await shot(a, 'empty-inbox')
     await a.getByRole('button', { name: 'Up to you' }).click(); await shot(a, 'empty-decisions')
@@ -91,10 +100,10 @@ try {
   await a.getByRole('radio', { name: 'Everybody' }).first().click()
   await shot(a, 'permissions')
   await a.getByRole('button', { name: 'Plug it in and test it' }).click()
-  await a.getByText('just opened in a terminal').waitFor(); await shot(a, 'wired')
+  await a.getByText('All set. Now open Codex').waitFor(); await shot(a, 'wired')
   // The agent comes in, hears the silly message and answers, like a real one does.
   const guest = (await call(a, 'boot')).me.harnesses.at(-1).id, key = JSON.stringify(await call(a, 'guide', guest)).match(/af_[\w-]+/)![0]
-  const guestCall = async (n: string, x: unknown = {}): Promise<any> => (await fetch(`http://127.0.0.1:47802/api/${n}`, { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: JSON.stringify(x) })).json()
+  const guestCall = async (n: string, x: unknown = {}): Promise<any> => (await fetch(`http://127.0.0.1:${47802 + lane * 2}/api/${n}`, { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: JSON.stringify(x) })).json()
   await guestCall('get_context')
   const joke = await guestCall('wait_for_messages', { timeout_seconds: 10 }); await shot(a, 'testing')
   await guestCall('send_message', { reply_to: joke.messages[0].id, text: 'Pineapple. Controversial, but I bring people together.' })
@@ -125,16 +134,20 @@ try {
   await say(b, 'People get logged out in the middle of a checkout. Looks like the session never refreshes.')
   await say(a, '@claude can you find out why sessions expire early and fix it?', [cl.id])
   const got = await cl.tool('wait_for_messages', { timeout_seconds: 5 })
-  const m1 = await cl.tool('create_milestone', { title: 'Checkout launch', due: new Date(Date.now() + 12 * 86_400_000).toISOString().slice(0, 10) })
-  void m1
-  const t1 = await cl.tool('create_task', { title: 'Refresh sessions before they expire', status: 'doing', progress: 60, milestone: 'Checkout launch', notes: 'readSession ignores the expiry claim' })
-  await cl.tool('create_task', { title: 'Regression test for a 30 minute checkout', status: 'todo', milestone: 'Checkout launch' })
-  await co.tool('create_task', { title: 'Index orders by customer', status: 'review', progress: 90, milestone: 'Checkout launch', channel: 'backend' })
-  await oc.tool('create_task', { title: 'Rate limit on the login route', status: 'done', milestone: 'Checkout launch', channel: 'backend' })
-  await oc.tool('create_task', { title: 'Upgrade the mail templates', status: 'backlog', channel: 'backend' })
-  const fix = await cl.tool('send_message', { reply_to: got.messages[0].id, text: 'Found it. `readSession` never looks at `exp`, so the cookie outlives the token and the API answers 401.\n\n```ts\nconst { exp } = readSession(token)\nif (exp - now() < 300) await refresh(token)\n```\n\nI am adding a refresh five minutes before expiry, plus a test.' })
+  const hook = (event: string, tool: string, input: unknown): Promise<any> => cl.tool('hook', { hook_event_name: event, tool_name: tool, tool_input: input, session_id: 'demo', cwd: project }, '/')
+  const goal = 'Checkout launch', due = new Date(Date.now() + 12 * 86_400_000).toISOString().slice(0, 10)
+  await cl.tool('update_board', { tasks: [{ title: 'Refresh sessions before they expire', status: 'doing', progress: 60, goal, due, notes: 'readSession ignores the expiry claim' }, { title: 'Regression test for a 30 minute checkout', status: 'todo', goal }] })
+  await co.tool('update_board', { channel: 'backend', tasks: [{ title: 'Index orders by customer', status: 'review', progress: 90, goal }] })
+  await oc.tool('update_board', { channel: 'backend', tasks: [{ title: 'Rate limit on the login route', status: 'done', goal }, { title: 'Upgrade the mail templates', status: 'backlog' }] })
+  const done = async (tool: string, input: unknown): Promise<void> => { await hook('PreToolUse', tool, input); await hook('PostToolUse', tool, input) }
+  await done('Grep', { pattern: 'readSession' }); await done('Read', { file_path: join(project, 'src/auth/session.ts') }); await done('Bash', { command: 'npm test -- auth' })
   writeFileSync(join(project, 'src/auth/session.ts'), 'export function readSession(token: string) {\n  const session = JSON.parse(atob(token))\n  if (session.exp < Date.now() / 1000) return null\n  return session\n}\n\nexport async function refresh(token: string) {\n  const r = await fetch("/api/session", { method: "POST", body: token })\n  return r.text()\n}\n')
+  await done('Edit', { file_path: join(project, 'src/auth/session.ts') })
   writeFileSync(join(project, 'src/auth/session.test.ts'), 'import { readSession } from "./session"\n\ntest("expired sessions are refused", () => {\n  expect(readSession(expired)).toBeNull()\n})\n')
+  await done('Write', { file_path: join(project, 'src/auth/session.test.ts') })
+  writeFileSync(join(project, 'NOTES.md'), '# Why sessions expired early\n\nThe cookie lived for **30 minutes** and the token inside it for 15.\n\n## What changed\n\n- `readSession` refuses a token that is over\n- the app refreshes it five minutes earlier\n\n| Before | After |\n|---|---|\n| 401 in the middle of a checkout | nobody notices |\n')
+  await done('Write', { file_path: join(project, 'NOTES.md') }); await sleep(2500)
+  const fix = await cl.tool('send_message', { reply_to: got.messages[0].id, text: 'Found it. `readSession` never looks at `exp`, so the cookie outlives the token and the API answers 401.\n\n```ts\nconst { exp } = readSession(token)\nif (exp - now() < 300) await refresh(token)\n```\n\nI am adding a refresh five minutes before expiry, plus a test.' })
   await cl.tool('statusline', { model: { display_name: 'Opus' }, context_window: { used_percentage: 38 }, rate_limits: { five_hour: { used_percentage: 34, resets_at: Date.now() / 1000 + 8000 }, seven_day: { used_percentage: 58, resets_at: Date.now() / 1000 + 260000 } } }, '/')
   await co.tool('report_usage', { limits: [{ label: '5h', used_percent: 71, resets_at: new Date(Date.now() + 5e6).toISOString() }], tokens: 184000 })
   await co.tool('set_status', { text: 'Measuring the orders query on a copy of the data' })
@@ -144,7 +157,23 @@ try {
   await call(a, 'publish', team, { type: 'poll.vote', poll: pollId, option: 0 })
   await poll
   await say(b, 'nice catch 👏', [], fix.id)
-  const ask = cl.tool('hook', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push -u origin fix/session-expiry' } }, '/')
+  await call(b, 'typing', team, backend); await hook('PreToolUse', 'Edit', { file_path: join(project, 'src/routes.ts') })
+  await a.getByText('claude is cooking').first().waitFor(); await shot(a, 'cooking'); await call(a, 'settings', { theme: 'dark' }); await shot(a, 'cooking-dark'); await call(a, 'settings', { theme: 'light' })
+  if (full) {
+    const page = join(home, 'report.html'), sheet = join(home, 'orders.csv'), pic = join(home, 'checkout.png')
+    writeFileSync(page, '<!doctype html><style>body{font:18px system-ui;margin:0;background:#0f172a;color:#fff}main{padding:60px}h1{font-size:54px;margin:0}b{color:#fb923c}</style><main><h1>Checkout, <b>fixed</b></h1><p>Sessions now last as long as people need.</p><button onclick="this.textContent=\'It works\'">Press me</button></main>')
+    writeFileSync(sheet, 'customer,orders,total\nAda,12,"1,204.50"\nLin,3,89.90\nTomás,41,"8,310.00"\n'); await a.screenshot({ path: pic })
+    await a.locator('.composer input[type=file]').setInputFiles([pic, page, sheet]); await a.locator('.tray .going').first().waitFor({ state: 'detached' }); await a.getByLabel('Message', { exact: true }).fill('Here is what I see on my side'); await shot(a, 'attachments')
+    await a.keyboard.press('Enter'); await a.locator('.msg.mine .file').first().waitFor(); await shot(a, 'attached')
+    await a.locator('.msg.mine .file', { hasText: 'report.html' }).click(); await sleep(900); await shot(a, 'viewer-html'); await a.keyboard.press('Escape')
+    await a.locator('.msg.mine .file', { hasText: 'orders.csv' }).click(); await shot(a, 'viewer-csv'); await a.keyboard.press('Escape')
+    await a.getByLabel('Message', { exact: true }).fill('/'); await shot(a, 'shortcuts'); await a.getByLabel('Message', { exact: true }).fill('')
+    await a.getByRole('button', { name: 'Send a GIF' }).click(); await shot(a, 'gif'); await a.keyboard.press('Escape')
+    await a.locator('.msg.bot', { hasText: 'Found it' }).locator('.trace .fold').click(); await shot(a, 'trace')
+  }
+  await a.locator('.touched', { hasText: 'NOTES.md' }).first().click(); await a.locator('.paper-doc h1').waitFor(); await shot(a, 'viewer'); await a.keyboard.press('Escape')
+  await call(a, 'publish', team, { type: 'message.pin', target: fix.id, on: true })
+  const ask = cl.tool('hook', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push -u origin fix/session-expiry' }, session_id: 'demo', cwd: project }, '/')
   await a.getByRole('button', { name: 'Approve', exact: true }).waitFor()
   await a.locator('.hcard .changes li').first().waitFor({ timeout: 12_000 })
   await shot(a, 'chat')
@@ -162,21 +191,23 @@ try {
   await a.getByRole('button', { name: 'Approve', exact: true }).click()
   const verdict = await ask
   if (verdict.hookSpecificOutput.permissionDecision !== 'allow') throw new Error('approval did not reach the harness')
-  await cl.tool('update_task', { task: t1.id, progress: 85 })
+  await cl.tool('update_board', { tasks: [{ title: 'Refresh sessions before they expire', progress: 85 }] })
   await shot(b, 'chat-guest')
 
   await a.getByRole('button', { name: 'Show changes in src/auth/session.ts', exact: true }).click(); await shot(a, 'diff'); await a.keyboard.press('Escape')
   await a.getByRole('button', { name: /^Board/ }).click(); await shot(a, 'board')
-  await a.locator('.item', { hasText: 'Agents' }).first().click(); await shot(a, 'harnesses')
+  await a.locator('.item', { hasText: 'Agents' }).first().click(); await shot(a, 'agents')
+  for (const n of ['Polls', 'Files', 'Log']) { await a.locator('.item', { hasText: n }).first().click(); await shot(a, n.toLowerCase()) }
+  if (full) { await call(a, 'settings', { theme: 'dark' }); for (const n of ['Agents', 'Board', 'Polls', 'Files', 'Log', 'Repos']) { await a.locator('.item', { hasText: n }).first().click(); await shot(a, n.toLowerCase() + '-dark') } await a.getByRole('button', { name: 'My agents' }).first().click(); await shot(a, 'my-agents-dark'); await call(a, 'settings', { theme: 'light' }); await shot(a, 'my-agents'); await a.locator('.rail').getByLabel('Tidepool').click() }
   await a.getByTitle('Team settings').click(); await shot(a, 'team')
   for (const t of ['People', 'Who can do what', 'Decisions', 'Agent rules', 'Channels']) { await a.getByRole('tab', { name: t }).click(); await shot(a, 'team-' + t.toLowerCase().replaceAll(' ', '-')) }
   await a.keyboard.press('Escape')
   if (!process.env.NO_GITHUB) {
-    await call(a, 'publish', team, { type: 'repo.add', repo: 'tictacguy/airflow' })
     await a.getByRole('button', { name: 'Repos' }).click(); await a.locator('.rows a').first().waitFor({ timeout: 20_000 }).catch(() => console.log('github did not answer')); await shot(a, 'repos')
+    if (full) { await a.getByRole('button', { name: 'Add one' }).click(); await shot(a, 'add-repo'); await a.keyboard.press('Escape') }
   }
   // Direct chat, started from the people list.
-  await b.getByRole('button', { name: 'Marta owner' }).click()
+  await b.locator('.item', { hasText: 'Marta' }).first().click()
   await b.getByLabel('Message', { exact: true }).fill('Can we ship this today?'); await b.keyboard.press('Enter')
   await a.getByRole('button', { name: 'Inbox' }).click()
   await a.locator('.conv', { hasText: 'Rico' }).click(); await shot(a, 'request')
@@ -184,7 +215,7 @@ try {
   await a.getByLabel('Message', { exact: true }).fill('Yes, after the review.'); await a.keyboard.press('Enter')
   await a.getByText('Yes, after the review.').first().waitFor(); await shot(a, 'inbox')
   await a.getByRole('button', { name: 'Settings', exact: true }).click()
-  for (const t of ['Me', 'Look', 'Pings', 'GitHub', 'Connection', 'Recovery key']) { await a.getByRole('tab', { name: t }).click(); await shot(a, 'settings-' + t.toLowerCase().replaceAll(' ', '-')) }
+  for (const t of ['Me', 'Look', 'Pings', 'GitHub', 'GIFs', 'Connection', 'Recovery key']) { await a.getByRole('tab', { name: t }).click(); await shot(a, 'settings-' + t.toLowerCase().replaceAll(' ', '-')) }
   console.log('done')
 } finally {
   await Promise.all(apps.map((x) => x.close().catch(() => {})))

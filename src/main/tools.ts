@@ -9,6 +9,7 @@ import type { Monitor } from './monitor.ts'
 import type { LocalHarness } from './vault.ts'
 import { CAPABILITIES, EMOJI, type Body, type FileRef } from '../shared/events.ts'
 import { activeMembers, approved, effectivePolicy, eligibleVoters, inChannel, mayInstruct, progress, votesNeeded, type Message } from '../shared/reducer.ts'
+import { secret } from './policy.ts'
 import { findMentions } from '../shared/mentions.ts'
 
 export interface Ctx { engine: Engine; monitor: Monitor; github: GitHub; signal: AbortSignal }
@@ -86,12 +87,12 @@ export function markDelivered(engine: Engine, h: LocalHarness): void {
 export function until<T>(ctx: Ctx, seconds: number, check: () => T | null): Promise<T | null> {
   return new Promise((resolve) => {
     const done = (v: T | null): void => {
-      clearTimeout(timer); ctx.engine.off('event', look); ctx.engine.off('gone', look); ctx.signal.removeEventListener('abort', abort); resolve(v)
+      clearTimeout(timer); ctx.engine.off('event', look); ctx.engine.off('gone', look); ctx.engine.off('replaced', look); ctx.signal.removeEventListener('abort', abort); resolve(v)
     }
     const look = (): void => { const v = check(); if (v !== null) done(v) }
     const abort = (): void => done(null)
     const timer = setTimeout(() => done(null), seconds * 1000)
-    ctx.engine.on('event', look); ctx.engine.on('gone', look)
+    ctx.engine.on('event', look); ctx.engine.on('gone', look); ctx.engine.on('replaced', look)
     if (ctx.signal.aborted) return done(null)
     ctx.signal.addEventListener('abort', abort)
     look()
@@ -128,7 +129,7 @@ async function readable(h: LocalHarness, path: string): Promise<string> {
   const real = await realpath(path)
   const roots = await Promise.all([h.dir, tmpdir(), ...(process.platform === 'darwin' ? ['/tmp'] : [])].filter((d) => d !== null).map((d) => realpath(d).catch(() => d)))
   if (!roots.some((r) => real.startsWith(r.endsWith(sep) ? r : r + sep))) throw new Error('Only files in the working folder or the temp folder can be sent.')
-  if (real.split(sep).some((p) => p === '.git' || p === '.ssh' || /^\.env(\.|$)/.test(p) && !p.endsWith('.example'))) throw new Error('That file may hold secrets, so it is not sent.')
+  if (secret(real)) throw new Error('That file may hold secrets, so it is not sent.')
   if ((await stat(real)).size > 26_214_400) throw new Error('Files can be up to 25 MB.')
   return real
 }
@@ -143,18 +144,11 @@ export async function ask(ctx: Ctx, h: LocalHarness, at: { space: Space; channel
 
 const channel = z.string().optional().describe('Channel id or name. Defaults to the channel of the last message you received.')
 const wait = z.number().int().min(0).max(3300).optional().describe('How long to wait for the answer. Leave it out to use the default, 0 to return at once.')
-const taskFields = {
-  notes: z.string().max(4000).optional(), status: z.enum(['backlog', 'todo', 'doing', 'review', 'done']).optional(),
-  progress: z.number().int().min(0).max(100).optional().describe('Percent done'), milestone: z.string().optional().describe('Milestone title or id'),
-  assignee: z.string().optional().describe('Name of a person or harness. Defaults to you.')
-}
-const milestoneId = (s: Space, ref?: string): string | null | undefined => {
-  if (ref === undefined) return undefined
-  if (ref === '') return null
-  const m = Object.values(s.state.milestones).find((x) => x.id === ref || x.title.toLowerCase() === ref.toLowerCase())
-  if (!m) throw new Error('No such milestone. Create it with create_milestone.')
-  return m.id
-}
+const cards = z.array(z.object({
+  title: z.string().min(1).max(200), status: z.enum(['backlog', 'todo', 'doing', 'review', 'done']).optional(), progress: z.number().int().min(0).max(100).optional().describe('Percent done'),
+  notes: z.string().max(4000).optional(), goal: z.string().max(80).optional().describe('A bigger thing that several cards belong to. Created if it is new.'),
+  due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('YYYY-MM-DD, for a new goal'), assignee: z.string().optional().describe('Name of a person or agent. You, if left out.')
+})).max(20).optional().describe('Cards to add or change on the board, by title')
 const personId = (s: Space, ref?: string): string | undefined => {
   if (ref === undefined) return undefined
   const id = findMentions(s.state, '@' + ref.replace(/^@/, ''))[0]
@@ -169,42 +163,67 @@ const board = (s: Space): unknown => ({
   }))
 })
 
+type Card = NonNullable<z.infer<typeof cards>>[number]
+/** Adds the cards that are new and changes the others. They all go out together. */
+export async function putCards(engine: Engine, h: LocalHarness, at: { space: Space; channel: string }, list: Card[]): Promise<void> {
+  const s = at.space, same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase()
+  const goals = new Map<string, string>()
+  for (const c of list) if (c.goal && !goals.has(c.goal)) goals.set(c.goal, Object.values(s.state.milestones).find((m) => same(m.title, c.goal!))?.id ?? await engine.publish(s.id, { type: 'milestone.create', title: c.goal, due: c.due ?? null }, h.id))
+  await Promise.all(list.map((c) => {
+    const old = Object.values(s.state.tasks).findLast((t) => same(t.title, c.title)), milestone = c.goal ? goals.get(c.goal)! : undefined
+    const progress = c.status === 'done' ? 100 : c.progress
+    if (!old) return engine.publish(s.id, { type: 'task.create', title: c.title, notes: c.notes ?? '', column: c.status ?? 'todo', channel: at.channel, assignee: personId(s, c.assignee) ?? h.id, milestone: milestone ?? null, progress: progress ?? 0 }, h.id)
+    const patch = Object.fromEntries(Object.entries({ column: c.status, progress, notes: c.notes, milestone, assignee: personId(s, c.assignee) }).filter(([k, v]) => v !== undefined && v !== old[k as keyof typeof old]))
+    return Object.keys(patch).length ? engine.publish(s.id, { type: 'task.update', task: old.id, patch }, h.id) : null
+  }))
+}
+
+/** Agents that already know who and where they are. The others are told together with their first message. */
+export const greeted = new Set<string>()
+function contextOf(h: LocalHarness, engine: Engine): unknown {
+  greeted.add(h.id)
+  return {
+    you: h.name, working_folder: h.dir,
+    chats: engine.homes(h.id).map(({ space: s, channels }) => {
+      const me = s.state.harnesses[h.id]
+      return {
+        name: s.state.kind === 'dm' ? 'direct chat' : s.state.name,
+        channels: channels.map((id) => ({ id, name: s.state.channels[id].name, topic: s.state.channels[id].topic })),
+        people: activeMembers(s.state).map((m) => ({ name: m.name, role: m.role, can_instruct_you: mayInstruct(s.state, me, m.id), your_owner: m.id === me.owner })),
+        other_harnesses: Object.values(s.state.harnesses).filter((x) => x.active && x.id !== h.id).map((x) => ({ name: x.config.name, kind: x.config.kind, owner: nameOf(s, x.owner) })),
+        permissions: effectivePolicy(s.state, me),
+        polls: s.state.settings.polls, approvals: me.config.teamApprovals ? s.state.settings.approvals : 'your owner decides',
+        repositories: s.state.repos, board: board(s)
+      }
+    }),
+    permissions_help: 'allow: go ahead. ask: call request_approval and act only if approved. deny: do not do it.'
+  }
+}
+/** Parks the call until there is something to read. */
+async function listen(h: LocalHarness, ctx: Ctx, seconds?: number): Promise<Record<string, unknown>> {
+  let replaced = false
+  const over = (id: string): void => { if (id === h.id) { replaced = true } }
+  ctx.engine.on('replaced', over)
+  const found = await ctx.monitor.during(h.id, 'waits', () => until(ctx, waitSeconds(h, seconds), () => { if (replaced) return []; const p = pending(ctx.engine, h); return p.length ? p : null })).finally(() => ctx.engine.off('replaced', over))
+  if (replaced) return { messages: [], note: 'Another session took your place in Airflow. Stop here and do not call Airflow again.' }
+  if (ctx.signal.aborted) ctx.monitor.left(h.id)
+  if (!found || ctx.signal.aborted) return { messages: [], note: 'Nothing new. Call wait_for_messages again to keep listening.' }
+  markDelivered(ctx.engine, h)
+  const last = found.at(-1)!
+  focus.set(h.id, { space: last.space.id, channel: last.message.channel })
+  ctx.monitor.begin(h.id, last.message.channel)
+  return {
+    ...(greeted.has(h.id) ? {} : { context: contextOf(h, ctx.engine) }),
+    messages: found.map(({ space, message, decision }) => ({ ...(decision ? { event: 'your poll was decided' } : {}), ...describe(space, message) })),
+    note: 'Answer in the same channel with send_message and wait: true, which also brings you the next message.'
+  }
+}
+
 const tool = <S extends z.ZodRawShape>(name: string, description: string, readOnly: boolean, input: S, run: (h: LocalHarness, a: z.infer<z.ZodObject<S>>, ctx: Ctx) => Promise<ToolResult>): Tool => ({ name, description, readOnly, input, run })
 
 export const TOOLS: Tool[] = [
-  tool('get_context', 'Who you are, the chats you are in, who may instruct you, which actions need approval, how decisions are made, and the open tasks. Call this first.', true, {}, async (h, _a, { engine }) => ({
-    data: {
-      you: h.name, working_folder: h.dir,
-      chats: engine.homes(h.id).map(({ space: s, channels }) => {
-        const me = s.state.harnesses[h.id]
-        return {
-          name: s.state.kind === 'dm' ? 'direct chat' : s.state.name,
-          channels: channels.map((id) => ({ id, name: s.state.channels[id].name, topic: s.state.channels[id].topic })),
-          people: activeMembers(s.state).map((m) => ({ name: m.name, role: m.role, can_instruct_you: mayInstruct(s.state, me, m.id), your_owner: m.id === me.owner })),
-          other_harnesses: Object.values(s.state.harnesses).filter((x) => x.active && x.id !== h.id).map((x) => ({ name: x.config.name, kind: x.config.kind, owner: nameOf(s, x.owner) })),
-          permissions: effectivePolicy(s.state, me),
-          polls: s.state.settings.polls, approvals: me.config.teamApprovals ? s.state.settings.approvals : 'your owner decides',
-          repositories: s.state.repos, board: board(s)
-        }
-      }),
-      permissions_help: 'allow: go ahead. ask: call request_approval and act only if approved. deny: do not do it.'
-    }
-  })),
-  tool('wait_for_messages', 'Waits until somebody writes to you or a poll of yours is decided, then returns it. Call it whenever you are free: it is how people reach you. If it returns nothing, call it again.', false, { timeout_seconds: wait }, async (h, a, ctx) => {
-    const found = await ctx.monitor.during(h.id, 'waits', () => until(ctx, waitSeconds(h, a.timeout_seconds), () => { const p = pending(ctx.engine, h); return p.length ? p : null }))
-    if (ctx.signal.aborted) ctx.monitor.left(h.id)
-    if (!found || ctx.signal.aborted) return { data: { messages: [], note: 'Nothing new. Call wait_for_messages again to keep listening.' } }
-    markDelivered(ctx.engine, h)
-    const last = found.at(-1)!
-    focus.set(h.id, { space: last.space.id, channel: last.message.channel })
-    ctx.monitor.set(h.id, { state: 'working', text: '', channel: last.message.channel })
-    return {
-      data: {
-        messages: found.map(({ space, message, decision }) => ({ ...(decision ? { event: 'your poll was decided' } : {}), ...describe(space, message) })),
-        note: 'Answer with send_message in the same channel. Keep people posted with set_status, then call wait_for_messages again.'
-      }
-    }
-  }),
+  tool('wait_for_messages', 'Waits until somebody writes to you or a poll of yours is decided, then returns it. The first time it also tells you who and where you are. Call it whenever you are free: it is how people reach you. If it returns nothing, call it again.', false, { timeout_seconds: wait }, async (h, a, ctx) => ({ data: await listen(h, ctx, a.timeout_seconds) })),
+  tool('get_context', 'Who you are, the chats you are in, who may instruct you, which actions need approval, and the board. wait_for_messages already includes it the first time.', true, {}, async (h, _a, { engine }) => ({ data: contextOf(h, engine) })),
   tool('read_messages', 'Earlier messages of a channel, oldest first.', true, { channel, limit: z.number().int().min(1).max(100).optional(), before: z.string().optional().describe('Message id: return what came before it') }, async (h, a, { engine }) => {
     const { space, channel } = findChannel(engine, h, a.channel)
     const until = a.before ? space.state.index.get(a.before)?.seq ?? Infinity : Infinity
@@ -216,13 +235,19 @@ export const TOOLS: Tool[] = [
   }),
   tool('send_message', 'Writes in a chat. Markdown works. Mention people with @Name. Attach images or documents by path.', false, {
     text: z.string().max(20_000), channel, reply_to: z.string().optional().describe('Id of the message you are answering'),
-    files: z.array(z.string()).max(10).optional().describe('Absolute paths, inside the working folder or the temp folder')
-  }, async (h, a, { engine }) => {
+    files: z.array(z.string()).max(10).optional().describe('Absolute paths, inside the working folder or the temp folder'),
+    tasks: cards, wait: z.boolean().optional().describe('true: after sending, stay on the line and return the next messages, like wait_for_messages. Use it for your last answer, it saves a step.')
+  }, async (h, a, ctx) => {
+    const { engine } = ctx
     const at = a.reply_to && !a.channel ? (() => { const f = findMessage(engine, h, a.reply_to!); return { space: f.space, channel: f.message.channel } })() : findChannel(engine, h, a.channel)
-    const files: FileRef[] = []
-    for (const p of a.files ?? []) { const real = await readable(h, p); files.push(await engine.upload(at.space.id, basename(real), mimeOf(real), await readFile(real))) }
-    const id = await engine.publish(at.space.id, { type: 'message.send', channel: at.channel, text: a.text, replyTo: a.reply_to ?? null, mentions: findMentions(at.space.state, a.text), files }, h.id)
-    return { data: { id, sent_to: channelRef(at.space, at.channel) } }
+    const [files, work] = await Promise.all([
+      Promise.all((a.files ?? []).map(async (p): Promise<FileRef> => { const real = await readable(h, p); return engine.upload(at.space.id, basename(real), mimeOf(real), await readFile(real)) })),
+      ctx.monitor.takeWork(h.id)
+    ])
+    // The board follows on its own: a card that cannot be written must not hold back the answer.
+    if (a.tasks) void putCards(engine, h, at, a.tasks).catch(() => {})
+    const id = await engine.publish(at.space.id, { type: 'message.send', channel: at.channel, text: a.text, replyTo: a.reply_to ?? null, mentions: findMentions(at.space.state, a.text), files, ...(work && at.space.state.harnesses[h.id].config.shareActivity ? { work } : {}) }, h.id)
+    return { data: { id, sent_to: channelRef(at.space, at.channel), ...(a.wait ? await listen(h, ctx) : {}) } }
   }),
   tool('edit_message', 'Rewrites one of your messages. Useful for a progress update that stays in place.', false, { message: z.string(), text: z.string().min(1).max(20_000) }, async (h, a, { engine }) => {
     const { space } = findMessage(engine, h, a.message)
@@ -267,34 +292,17 @@ export const TOOLS: Tool[] = [
     if (message.poll.status !== 'open') answered.add(message.id)
     return { data: describePoll(space, message) }
   }),
-  tool('set_status', 'One short line about what you are doing now. Shown live, not stored in the chat.', false, { text: z.string().max(300) }, async (h, a, { monitor }) => {
-    monitor.set(h.id, { state: 'working', text: a.text })
+  tool('set_status', 'One short line about what you are doing now, for a job that takes minutes. Shown live. Skip it for quick answers.', false, { text: z.string().max(300) }, async (h, a, { monitor }) => {
+    if (a.text) monitor.step(h.id, { kind: 'note', label: a.text.slice(0, 200) }); else monitor.set(h.id, { state: 'idle', text: '' })
     return { data: { ok: true } }
   }),
-  tool('list_tasks', 'The board of a chat: milestones and tasks.', true, { channel }, async (h, a, { engine }) => ({ data: board(findChannel(engine, h, a.channel).space) })),
-  tool('create_task', 'Adds a card to the board. Split work you are asked to do into tasks so that people can follow it.', false, { title: z.string().min(1).max(200), channel, ...taskFields }, async (h, a, { engine }) => {
+  tool('update_board', 'Changes several cards in one call, or returns the board when called with nothing. People only look at the board: keeping it true is your job. A card with the title of an existing one updates it.', false, { tasks: cards, channel }, async (h, a, { engine }) => {
     const at = findChannel(engine, h, a.channel)
-    const id = await engine.publish(at.space.id, {
-      type: 'task.create', title: a.title, notes: a.notes ?? '', column: a.status ?? 'todo', channel: at.channel, assignee: personId(at.space, a.assignee) ?? h.id,
-      milestone: milestoneId(at.space, a.milestone) ?? null, progress: a.progress ?? 0
-    }, h.id)
-    return { data: { id } }
-  }),
-  tool('update_task', 'Moves or changes a card. Keep status and progress current while you work.', false, { task: z.string(), title: z.string().min(1).max(200).optional(), ...taskFields }, async (h, a, { engine }) => {
-    const home = engine.homes(h.id).find(({ space }) => space.state.tasks[a.task])
-    if (!home) throw new Error('No such task.')
-    const patch = Object.fromEntries(Object.entries({
-      title: a.title, notes: a.notes, column: a.status, progress: a.status === 'done' ? 100 : a.progress, assignee: personId(home.space, a.assignee), milestone: milestoneId(home.space, a.milestone)
-    }).filter(([, v]) => v !== undefined))
-    await engine.publish(home.space.id, { type: 'task.update', task: a.task, patch }, h.id)
-    return { data: { ok: true } }
-  }),
-  tool('create_milestone', 'Adds a milestone. Its progress is the average of its tasks.', false, { title: z.string().min(1).max(80), due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('YYYY-MM-DD'), channel }, async (h, a, { engine }) => {
-    const { space } = findChannel(engine, h, a.channel)
-    return { data: { id: await engine.publish(space.id, { type: 'milestone.create', title: a.title, due: a.due ?? null }, h.id) } }
+    if (a.tasks) await putCards(engine, h, at, a.tasks)
+    return { data: board(at.space) }
   }),
   tool('get_repository', 'Pull requests, issues, workflow runs and releases of a repository linked to the chat.', true, { repository: z.string().describe('owner/name') }, async (h, a, { engine, github }) => {
-    if (!engine.homes(h.id).some(({ space }) => space.state.repos.includes(a.repository))) throw new Error('That repository is not linked to any of your chats.')
+    if (!engine.homes(h.id).some(({ space }) => space.state.repos.includes(a.repository) || Object.values(space.state.harnesses).some((x) => x.active && x.repo === a.repository))) throw new Error('That repository is not linked to any of your chats.')
     const r = await github.load(a.repository)
     return { data: { ...r, pulls: r.pulls.slice(0, 20), issues: r.issues.slice(0, 20), runs: r.runs.slice(0, 15) } }
   }),

@@ -1,7 +1,9 @@
 // Electron shell: window, IPC, notifications, links.
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, session, shell } from 'electron'
-import { existsSync, statSync } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, protocol, safeStorage, session, shell } from 'electron'
+import { existsSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
@@ -12,9 +14,11 @@ import { HarnessHost } from './harness-host.ts'
 import { Monitor } from './monitor.ts'
 import { mimeOf } from './tools.ts'
 import { DEFAULT_RELAY, Vault } from './vault.ts'
-import { connect, detect, disconnect, seated, starter, type Machine } from './connect.ts'
+import { gifs } from './giphy.ts'
+import { connect, detect, disconnect, models, refresh, seated, starter, which, type Machine } from './connect.ts'
 import { download, look, type Release } from './update.ts'
 import { bodySchema, fileSchema, harnessConfigSchema } from '../shared/events.ts'
+import { LANGUAGES, setLanguage, t, type Language } from '../shared/i18n.ts'
 import { guide, HELLO } from '../shared/harnesses.ts'
 import { eligibleVoters } from '../shared/reducer.ts'
 import type { Boot, Me, Push, SpaceDump } from '../shared/ipc.ts'
@@ -23,6 +27,10 @@ import type { Boot, Me, Push, SpaceDump } from '../shared/ipc.ts'
 const profile = process.env.AIRFLOW_PROFILE?.replace(/[^\w-]/g, '')
 if (profile) app.setPath('userData', join(app.getPath('appData'), `Airflow-${profile}`))
 if (!app.requestSingleInstanceLock()) app.exit()
+// Pages made by agents are shown in a corner of their own: they may run their scripts, but reach neither the app nor the internet.
+protocol.registerSchemesAsPrivileged([{ scheme: 'airflow-page', privileges: { standard: true, secure: true } }])
+const pages = new Map<string, string>()
+const PAGE_RULES = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'"
 
 let win: BrowserWindow | null = null
 let vault: Vault
@@ -40,13 +48,15 @@ function me(): Me | null {
   const d = engine.data
   return {
     id: engine.me.id, name: d.name, avatar: d.avatar, relay: d.relay, contactLink: engine.contactLink, theme: d.theme, notifications: d.notifications, port: d.port, hostError,
-    harnesses: d.harnesses.map(({ id, name, kind, dir, connectedAt, auto, strict }) => ({ id, name, kind, dir, connectedAt, auto: !!auto, strict: !!strict })),
+    harnesses: d.harnesses.map(({ id, name, kind, dir, connectedAt, auto, strict, model, repo }) => ({ id, name, kind, dir, connectedAt, auto: !!auto, strict: !!strict, model: model ?? null, repo: repo ?? null })),
+    language: d.language ?? 'system', languages: app.getPreferredSystemLanguages(), giphy: !!d.giphyKey,
     github: !!d.githubToken, githubApp: !!GITHUB_CLIENT_ID, read: Object.fromEntries(Object.entries(d.spaces).map(([k, v]) => [k, v.read])), version: app.getVersion(), platform: process.platform
   }
 }
 const pushMe = (): void => { const m = me(); if (m) send({ t: 'me', me: m }) }
 const dump = (id: string): SpaceDump => { const s = engine!.space(id); return { id, events: s.events, error: s.error } }
 
+const speak = (): void => setLanguage(engine?.data.language ?? 'system', app.getPreferredSystemLanguages())
 async function openDoor(): Promise<void> {
   host?.close()
   host = new HarnessHost(engine!, monitor, github)
@@ -63,6 +73,11 @@ async function startEngine(): Promise<void> {
   e.on('local', pushMe)
   e.on('event', (s, event, fresh) => { send({ t: 'event', space: s.id, event }); if (fresh) notify(s.id, event) })
   await openDoor()
+  speak()
+  if (e.data.version !== app.getVersion()) {
+    for (const h of e.data.harnesses) try { refresh(machine(), h, base()) } catch { /* its file has a typo: it keeps the checks it has */ }
+    e.data.version = app.getVersion(); vault.save()
+  }
   e.start()
 }
 
@@ -77,7 +92,7 @@ function notify(space: string, ev: import('../shared/events.ts').SpaceEvent): vo
     : s.kind === 'dm' || m.mentions.includes(engine.me.id) || (m.replyTo !== null && mine(s.index.get(m.replyTo)?.author ?? ''))
   if (!wanted) return
   const who = s.harnesses[ev.author]?.config.name ?? s.members[ev.author]?.name ?? 'Airflow'
-  const n = new Notification({ title: m.poll ? `${who} needs a decision` : who, subtitle: s.kind === 'dm' ? undefined : `${s.name} / #${s.channels[m.channel].name}`, body: m.text.slice(0, 200) || 'Sent a file' })
+  const n = new Notification({ title: m.poll ? t('{name} needs a decision', { name: who }) : who, subtitle: s.kind === 'dm' ? undefined : `${s.name} / #${s.channels[m.channel].name}`, body: m.text.slice(0, 200) || t('Sent a file') })
   n.on('click', () => { win?.show(); win?.focus(); send({ t: 'show', space, channel: m.channel }) })
   n.show()
 }
@@ -92,6 +107,13 @@ const E = (): Engine => { if (!engine) throw new Error('not ready'); return engi
 const text = z.string()
 /** Scripts that take pictures run hidden: they must not open terminals or installers on somebody's screen. */
 const openFile = (file: string): Promise<string> => (process.env.AIRFLOW_HIDDEN ? Promise.resolve('') : shell.openPath(file))
+/** Opens a terminal behind the window: whoever is writing here keeps writing here. */
+async function openBehind(file: string): Promise<void> {
+  if (process.env.AIRFLOW_HIDDEN) return
+  if (process.platform === 'darwin') await promisify(execFile)('/usr/bin/open', ['-g', file])
+  else if (process.platform === 'win32') await promisify(execFile)('cmd.exe', ['/d', '/c', 'start', '/min', '', file], { windowsHide: true })
+  else throw new Error('open it yourself and send it the hello message')
+}
 const base = (): string => `http://127.0.0.1:${E().data.port}`
 const machine = (): Machine => ({ home: process.env.AIRFLOW_HOME ?? homedir(), platform: process.platform, env: process.env, data: app.getPath('userData') })
 async function wire(id: string): Promise<string[]> {
@@ -129,18 +151,11 @@ const api: Record<string, (...a: any[]) => unknown> = {
   leave: (id) => E().leave(text.parse(id)),
   invite: (id, hours, uses) => E().createInvite(text.parse(id), z.number().parse(hours), z.number().parse(uses)),
   removeMember: (id, user) => E().removeMember(text.parse(id), text.parse(user)),
-  setRole: (id, user, role) => E().setRole(text.parse(id), text.parse(user), z.enum(['admin', 'member']).parse(role)),
+  setRole: (id, user, role) => E().setRole(text.parse(id), text.parse(user), z.enum(['admin', 'moderator', 'member', 'guest']).parse(role)),
   markRead: (id, channel) => { E().markRead(text.parse(id), text.parse(channel)) },
   typing: (id, channel) => E().cast(text.parse(id), { type: 'typing', channel: text.parse(channel) }),
   badge: (n) => { app.setBadgeCount(z.number().int().min(0).parse(n)) },
 
-  pickFiles: async (space) => {
-    const r = await dialog.showOpenDialog(win!, { properties: ['openFile', 'multiSelections'] })
-    return Promise.all(r.filePaths.slice(0, 10).map(async (p) => {
-      if (statSync(p).size > 26_214_400) throw new Error(`${basename(p)} is larger than 25 MB`)
-      return E().upload(text.parse(space), basename(p), mimeOf(p), await readFile(p))
-    }))
-  },
   upload: (space, name, data: ArrayBuffer) => E().upload(text.parse(space), text.parse(name), mimeOf(text.parse(name)), new Uint8Array(data)),
   file: (ref) => E().download(fileSchema.parse(ref)),
   saveFile: async (input) => {
@@ -152,29 +167,41 @@ const api: Record<string, (...a: any[]) => unknown> = {
   pickFolder: async () => (await dialog.showOpenDialog(win!, { properties: ['openDirectory'] })).filePaths[0] ?? null,
   createHarness: (name, kind, dir: string | null, strict) => {
     const folder = dir && existsSync(dir) ? dir : null, there = seated(machine(), text.parse(kind), folder, E().data.harnesses)
-    if (there) throw new Error(folder ? `${there.name} already works in that folder. Pick another one` : `${there.name} already has that seat. Pick a project folder for this one`)
+    if (there) throw new Error(folder ? t('{name} already works in that folder. Pick another one', { name: there.name }) : t('{name} already has that seat. Pick a project folder for this one', { name: there.name }))
     return E().createHarness(text.parse(name), text.parse(kind), folder, strict === true).id
   },
   detect: () => detect(machine()),
   connect: (id) => wire(text.parse(id)),
   strict: async (id, on) => { const h = E().harness(text.parse(id)); h.strict = on === true; vault.save(); if (h.auto) await wire(h.id); pushMe() },
   startHarness: async (id) => {
-    const s = starter(machine(), E().harness(text.parse(id)))
+    const h = E().harness(text.parse(id)), s = starter(machine(), h)
     if (!s) throw new Error('open it yourself and send it the hello message')
     if (s.pasted) clipboard.writeText(HELLO)
-    const problem = await openFile(s.file)
-    if (problem) throw new Error(problem)
+    await openBehind(s.file)
     return s.pasted
   },
+  startLine: (id) => starter(machine(), E().harness(text.parse(id)))?.line ?? null,
+  models: (id) => models(machine(), E().harness(text.parse(id))),
+  // A model is chosen when an agent opens. One that is already open keeps its own until it is opened again.
+  setModel: (id, model: string | null) => { E().harness(text.parse(id)).model = z.string().regex(/^[\w.@:/-]{1,120}$/).nullable().parse(model); vault.save(); pushMe() },
+  reopen: async (id) => {
+    const h = E().harness(text.parse(id)), s = starter(machine(), h)
+    if (!s || s.pasted) throw new Error('close it and open it again yourself')
+    monitor.replace(h.id)
+    await openBehind(s.file)
+  },
+  halt: (id) => { monitor.halt(E().harness(text.parse(id)).id) },
   attach: (space, id, config) => E().attach(text.parse(space), text.parse(id), harnessConfigSchema.parse(config)),
   deleteHarness: async (id) => {
     const h = E().harness(text.parse(id))
     // Its token stops working in any case, even when its settings file cannot be cleaned.
     const left = h.auto ? await disconnect(machine(), h).then(() => null, (e: Error) => e.message) : null
     await E().deleteHarness(h.id)
-    if (left) throw new Error(`unplugged, but its settings still mention Airflow: ${left}`)
+    if (left) throw new Error(t('unplugged, but its settings still mention Airflow: {files}', { files: left }))
   },
   guide: (id) => { const h = E().harness(text.parse(id)); return guide(h.kind, base(), h.token, !!h.strict) },
+  peek: (id, path) => monitor.peek(text.parse(id), text.parse(path)),
+  page: (html) => { const id = newKey().replace(/[^A-Za-z0-9]/g, '').toLowerCase(); if (pages.size > 20) pages.delete(pages.keys().next().value!); pages.set(id, z.string().max(26_214_400).parse(html)); return `airflow-page://${id}/` },
   diff: (id, path) => monitor.diff(text.parse(id), text.parse(path)),
   // Shows a changed file, or the project folder, in Finder or Explorer. It never opens the file itself.
   reveal: (id, path: string | null) => {
@@ -188,11 +215,24 @@ const api: Record<string, (...a: any[]) => unknown> = {
   githubToken: async (token: string | null) => { const login = await github.setToken(token?.trim() || null); pushMe(); return login },
   githubLogin: async () => { const login = await github.deviceLogin((c) => { send({ t: 'device', ...c }); void shell.openExternal('https://github.com/login/device') }); pushMe(); return login },
 
+  // The login of GitHub's own command line tool, if it is here. Read only when somebody presses the button.
+  githubCli: async () => {
+    const gh = which(machine(), 'gh')
+    if (!gh) throw new Error('GitHub\'s command line tool is not on this computer')
+    const token = await promisify(execFile)(gh, ['auth', 'token'], { timeout: 10_000, windowsHide: true }).then((r) => r.stdout.trim(), () => '')
+    if (!token) throw new Error('GitHub\'s command line tool is here, but nobody signed in to it')
+    const login = await github.setToken(token); pushMe(); return login
+  },
+  hasGithubCli: () => !!which(machine(), 'gh'),
+  myRepos: () => github.mine(),
+  giphyKey: async (key: string | null) => { const k = key?.trim() || null; if (k) await gifs(k, ''); E().data.giphyKey = k; vault.save(); pushMe() },
+  gifs: (query) => { const k = E().data.giphyKey; if (!k) throw new Error('add your Giphy key in Settings first'); return gifs(k, text.parse(query)) },
+
   profile: (name, avatar) => E().updateProfile(z.string().trim().min(1).max(80).parse(name), avatar),
   settings: async (patch) => {
-    const p = z.object({ theme: z.enum(['system', 'light', 'dark']), notifications: z.boolean(), port: z.number().int().min(1024).max(65535) }).partial().parse(patch)
+    const p = z.object({ theme: z.enum(['system', 'light', 'dark']), notifications: z.boolean(), port: z.number().int().min(1024).max(65535), language: z.enum(['system', ...(Object.keys(LANGUAGES) as [Language])]) }).partial().parse(patch)
     const moved = p.port !== undefined && p.port !== E().data.port
-    Object.assign(E().data, p); vault.save()
+    Object.assign(E().data, p); vault.save(); speak()
     if (moved) {
       await openDoor()
       // Their configuration carries the old address.
@@ -233,6 +273,7 @@ function openWindow(): void {
   win.on('closed', () => { win = null })
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) void shell.openExternal(url); return { action: 'deny' } })
   win.webContents.on('will-navigate', (e) => e.preventDefault())
+  win.webContents.on('will-frame-navigate', (e) => { if (!e.url.startsWith('airflow-page://')) e.preventDefault() })
   if (process.env.ELECTRON_RENDERER_URL && !app.isPackaged) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void win.loadFile(join(import.meta.dirname, '../renderer/index.html'))
 }
@@ -247,6 +288,8 @@ app.on('before-quit', () => { host?.close(); monitor?.stop(); engine?.stop() })
 void app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_w, permission, done) => done(permission === 'clipboard-sanitized-write'))
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
+  protocol.handle('airflow-page', (req) => { const html = pages.get(new URL(req.url).hostname); return new Response(html ?? '', { status: html === undefined ? 404 : 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': PAGE_RULES } }) })
+  setLanguage('system', app.getPreferredSystemLanguages())
   try {
     if (!safeStorage.isEncryptionAvailable()) throw new Error('This system offers no secure storage, so your keys cannot be protected.')
     vault = new Vault(join(app.getPath('userData'), 'data'), { encrypt: (s) => safeStorage.encryptString(s), decrypt: (b) => safeStorage.decryptString(b) })

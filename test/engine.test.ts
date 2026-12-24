@@ -99,6 +99,31 @@ test('members cannot do what only admins can', async () => {
   await assert.rejects(bob.removeMember(id, ann.me.id), /not allowed/)
 })
 
+test('roles: a moderator keeps order, a guest only talks, and nobody lifts others above themselves', async () => {
+  const [ann, mod, gus] = [await w.user('Ann'), await w.user('Mod'), await w.user('Gus')]
+  const id = await team(ann, mod, gus)
+  await ann.setRole(id, mod.me.id, 'moderator')
+  await ann.setRole(id, gus.me.id, 'guest')
+  const role = (who: string): string => gus.space(id).state.members[who].role
+  await until(() => role(mod.me.id) === 'moderator' && role(gus.me.id) === 'guest', 'roles arrive')
+  await say(gus, id, 'hello')
+  const sent = await until(() => mod.space(id).state.messages.find((m) => m.text === 'hello'), 'the message arrives')
+  await assert.rejects(gus.publish(id, { type: 'message.pin', target: sent.id, on: true }), /not allowed/)
+  await assert.rejects(gus.publish(id, { type: 'poll.create', channel: channelOf(gus, id), question: 'x', options: ['a', 'b'], detail: '', capability: null, approval: false }), /not allowed/)
+  await assert.rejects(gus.publish(id, { type: 'harness.add', harness: 'x'.repeat(43), config: config('G') }), /not allowed|valid|expected/i)
+  await mod.publish(id, { type: 'message.pin', target: sent.id, on: true })
+  await until(() => gus.space(id).state.pins.includes(sent.id), 'pinned for everybody')
+  await assert.rejects(mod.setRole(id, gus.me.id, 'member'), /not allowed/)
+  await assert.rejects(mod.removeMember(id, gus.me.id), /not allowed/)
+  await mod.publish(id, { type: 'message.delete', target: sent.id })
+  await until(() => gus.space(id).state.index.get(sent.id)?.deleted, 'deleted for everybody')
+  assert.deepEqual(gus.space(id).state.pins, [], 'a deleted message is not pinned any more')
+  await ann.setRole(id, mod.me.id, 'admin')
+  await until(() => mod.space(id).state.members[mod.me.id].role === 'admin', 'promoted')
+  await assert.rejects(mod.setRole(id, gus.me.id, 'admin'), /not allowed/)
+  await mod.setRole(id, gus.me.id, 'moderator')
+})
+
 test('direct chat: request, accept, reply, and safety numbers match', async () => {
   const [ann, bob] = [await w.user('Ann'), await w.user('Bob')]
   const id = await ann.openLink(bob.contactLink)
