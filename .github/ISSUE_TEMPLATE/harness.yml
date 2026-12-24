@@ -1,0 +1,15 @@
+name: Harness setup
+description: A harness is missing, or its setup is wrong
+labels: [harness]
+body:
+  - type: input
+    id: harness
+    attributes: { label: Harness and its version }
+    validations: { required: true }
+  - type: input
+    id: docs
+    attributes: { label: Link to its MCP documentation }
+  - type: textarea
+    id: what
+    attributes: { label: What works for you, description: The configuration that works, without your token. }
+    validations: { required: true }
