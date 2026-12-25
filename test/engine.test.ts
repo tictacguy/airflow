@@ -12,13 +12,14 @@ before(async () => { w = await world() })
 after(() => w.close())
 
 test('invite, talk, and the relay never sees the content', async () => {
-  const [ann, bob] = [await w.user('Ann'), await w.user('Bob')]
+  const [ann, bob] = [await w.user('Annabelle'), await w.user('Bob')]
   const id = await team(ann, bob)
   await say(ann, id, 'the launch code is swordfish')
   await until(() => bob.space(id).state.messages.some((m) => m.text.includes('swordfish')), 'bob reads')
   for (const f of readdirSync(w.relayDir)) if (f.startsWith('relay.db')) {
     const raw = readFileSync(join(w.relayDir, f)).toString('latin1')
-    for (const word of ['swordfish', 'Crew', 'Ann', 'general']) assert.ok(!raw.includes(word), `${word} found in ${f}`)
+    // Long words only: three letters turn up by chance in encrypted text, about 3 times in 100.
+    for (const word of ['swordfish', 'Crew', 'Annabelle', 'general']) assert.ok(!raw.includes(word), `${word} found in ${f}`)
   }
 })
 

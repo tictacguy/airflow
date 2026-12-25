@@ -23,18 +23,19 @@ export async function wakeUp(h: LocalHarness, w: Wake): Promise<void> {
   }
   w.tell('window')
   rmSync(w.script.mark, { force: true })
+  // Strictly later: the contact that ended the step before can fall in this same millisecond.
   const opened = Date.now()
   await w.open(w.script.file)
   const mark = (): string => (existsSync(w.script.mark) ? readFileSync(w.script.mark, 'utf8').trim() : '')
   let told: WakeStep = 'window'
   const tell = (s: WakeStep): void => { if (s !== told) { told = s; w.tell(s) } }
   await until(pace.end, () => {
-    const inside = w.watch.seen(h.id) >= opened && ['listening', 'working', 'waiting'].includes(w.watch.state(h.id)), late = Date.now() - opened > pace.quiet
+    const inside = w.watch.seen(h.id) > opened && ['listening', 'working', 'waiting'].includes(w.watch.state(h.id)), late = Date.now() - opened > pace.quiet
     if (inside) { tell('in'); return true }
     if (mark().startsWith('closed')) { tell('closed'); return true }
     // Once we said that something looks wrong, only good news changes it.
     if (told === 'quiet') return false
-    if (late) tell('quiet'); else if (w.watch.seen(h.id) >= opened) tell('hello'); else if (mark() && told === 'window') tell('boot')
+    if (late) tell('quiet'); else if (w.watch.seen(h.id) > opened) tell('hello'); else if (mark() && told === 'window') tell('boot')
     return false
   })
 }

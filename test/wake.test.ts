@@ -32,17 +32,21 @@ test('the entry of Hermes moves between two names, and there is never more than 
   assert.deepEqual([serviceOf(m, h), serviceOf(hermes(null), h), serviceOf(hermes(2 ** 30), h), serviceOf(m, agent('codex'))], [true, false, false, false])
 })
 
-/** A pretend agent: `life` says what it does after its window opened. */
-async function follow(m: Machine, h: LocalHarness, life: (x: { seen: () => void; sit: () => void; mark: string }) => void, met = false): Promise<string[]> {
+interface Act { seen: () => void; sit: () => void; mark: string }
+/** What a pretend agent does after each step that was told, or only when its window opens. */
+type Life = Partial<Record<string, (x: Act) => void>>
+/** A pretend agent. Its contacts always come after the step that caused them, never at a fixed time. */
+async function follow(m: Machine, h: LocalHarness, life: Life, met = false): Promise<string[]> {
   const steps: string[] = [], mark = join(m.data, 'mark.txt')
   let seen = met ? 1 : 0, state = 'offline'
-  const act = { seen: () => { seen = Date.now() + 1; state = 'idle' }, sit: () => { seen = Date.now() + 1; state = 'listening' }, mark }
-  const w: Wake = { machine: m, base: BASE, watch: { seen: () => seen, state: () => state }, script: { file: 'x', mark }, tell: (s) => { steps.push(s); if (s === 'line') setTimeout(act.seen, 20) }, open: async () => { state = 'offline'; life(act) }, signal: new AbortController().signal, pace: { look: 5, line: 400, quiet: 250, end: 500 } }
+  const later = (f: () => void): void => { setTimeout(f, 5) }
+  const act = { seen: () => { seen = Date.now(); state = 'idle' }, sit: () => { seen = Date.now(); state = 'listening' }, mark }
+  const w: Wake = { machine: m, base: BASE, watch: { seen: () => seen, state: () => state }, script: { file: 'x', mark }, tell: (s) => { steps.push(s); if (s === 'line') later(act.seen); else if (s !== 'window') later(() => life[s]?.(act)) }, open: async () => { state = 'offline'; later(() => life.window?.(act)) }, signal: new AbortController().signal, pace: { look: 5, line: 400, quiet: 250, end: 500 } }
   await wakeUp(h, w)
   return steps
 }
 test('waking up: a new line only for a service that lost us, then every step as it happens', async () => {
-  const good = (x: { seen: () => void; sit: () => void; mark: string }): void => { setTimeout(() => writeFileSync(x.mark, 'open\n'), 30); setTimeout(x.seen, 80); setTimeout(x.sit, 130) }
+  const good: Life = { window: (x) => writeFileSync(x.mark, 'open\n'), boot: (x) => x.seen(), hello: (x) => x.sit() }
   const m = hermes(process.pid), h = agent('hermes-agent')
   await connect(m, h, BASE, false)
   assert.deepEqual(await follow(m, h, good), ['line', 'window', 'boot', 'hello', 'in'])
@@ -53,8 +57,8 @@ test('waking up: a new line only for a service that lost us, then every step as 
 })
 test('waking up: closed at once, or never coming in', async () => {
   const m = hermes(null), h = agent('codex')
-  assert.deepEqual(await follow(m, h, (x) => { setTimeout(() => writeFileSync(x.mark, 'open\n'), 20); setTimeout(() => writeFileSync(x.mark, 'closed\n'), 80) }), ['window', 'boot', 'closed'])
-  assert.deepEqual(await follow(m, h, (x) => { writeFileSync(x.mark, 'open\n'); setTimeout(x.sit, 380) }), ['window', 'boot', 'quiet', 'in'], 'late is better than never')
+  assert.deepEqual(await follow(m, h, { window: (x) => writeFileSync(x.mark, 'open\n'), boot: (x) => writeFileSync(x.mark, 'closed\n') }), ['window', 'boot', 'closed'])
+  assert.deepEqual(await follow(m, h, { window: (x) => writeFileSync(x.mark, 'open\n'), quiet: (x) => x.sit() }), ['window', 'boot', 'quiet', 'in'], 'late is better than never')
 })
 test('the start script says when it opens and when the agent closes', { skip: !unix }, () => {
   const m: Machine = { home: tmp(), platform: 'darwin', env: { PATH: '' }, data: tmp() }, bin = join(m.home, '.local/bin/codex')
