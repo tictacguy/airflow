@@ -1,14 +1,15 @@
 // Plugging an agent in: pick it, say what it may do, and let the app do the wiring.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Check, ChevronDown, ChevronLeft, ExternalLink, FolderOpen, FolderPlus, Leaf, Lock, RotateCw, Search, ShieldCheck, X, Zap } from 'lucide-react'
+import { Bot, Check, ChevronDown, ChevronLeft, ExternalLink, FolderOpen, FolderPlus, Leaf, Lock, RotateCw, Search, ShieldCheck, X, Zap } from 'lucide-react'
 import { CAPABILITIES, type Capability, type HarnessConfig, type Policy, type Verdict } from '../../../shared/events.ts'
 import { DEFAULT_POLICY, inChannel, type SpaceState } from '../../../shared/reducer.ts'
 import { enforces, HARNESS_KINDS, kindLabel, type SetupStep } from '../../../shared/harnesses.ts'
 import type { Found } from '../../../main/connect.ts'
 import { t } from '../../../shared/i18n.ts'
-import { act, agentsOf, call, celebrate, channelsOf, folderName, moodOf, openChannel, publish, scan, store, teamsOf, useStore } from '../store.ts'
+import { act, agentsOf, call, celebrate, channelsOf, folderName, moodOf, openChannel, openRooms, publish, scan, store, spacesOf, useStore } from '../store.ts'
 import { Scene } from './art.tsx'
 import { WakeButton } from './harness.tsx'
+import { Waking } from './waking.tsx'
 import { Button, Choice, CodeBox, CopyLine, Dialog, Dot, Empty, Face, Field, Logo, Switch } from './ui.tsx'
 
 const CAPABILITY_TEXT: Record<Capability, [string, string]> = {
@@ -33,7 +34,7 @@ export function PolicyEditor({ value, floor, onChange, disabled }: { value: Poli
     })}</div>
   )
 }
-const configFrom = (s: SpaceState, name: string, kind: string): HarnessConfig => {
+export const configFrom = (s: SpaceState, name: string, kind: string): HarnessConfig => {
   let free = name
   for (let n = 2; agentsOf(s).some((h) => h.config.name.toLowerCase() === free.toLowerCase()); n++) free = `${name}-${n}`
   return { name: free, kind, instruct: 'owner', fromHarnesses: false, listen: 'mentions', channels: null, policy: DEFAULT_POLICY, teamApprovals: false, shareActivity: true, shareUsage: false }
@@ -49,7 +50,7 @@ function Basics({ s, value: c, onChange }: FormProps): ReactNode {
       {c.instruct !== 'owner' && <p className="alert">{t('Heads up: it runs on your computer. Anyone who can boss it around can use your files and accounts, within the limits below.')}</p>}
       <h3>{t('How much freedom does it get?')}</h3>
       <div className="vibes" role="radiogroup" aria-label={t('How much freedom does it get?')}>{VIBES.map(([k, title, text, icon, policy]) => <button type="button" key={k} role="radio" aria-checked={CAPABILITIES.every((x) => c.policy[x] === policy[x])} onClick={() => onChange({ ...c, policy })}>{icon}<b>{t(title)}</b><small>{t(text)}</small></button>)}</div>
-      <p className="muted">{enforces(c.kind) ? t('Claude Code checks with Airflow before every move, so these limits actually hold.') : t('{name} gets told about these limits, but Airflow can\'t physically stop it. Keep its own permission prompts on.', { name: kindLabel(c.kind) === 'Harness' ? c.name : kindLabel(c.kind) })}{Object.values(s.settings.harness.policy).some((v) => v !== 'allow') && t(' The stricter rule between yours and the team\'s wins.')}</p>
+      <p className="muted">{enforces(c.kind) ? t('Claude Code checks with Airflow before every move, so these limits actually hold.') : t('{name} gets told about these limits, but Airflow can\'t physically stop it. Keep its own permission prompts on.', { name: kindLabel(c.kind) === 'Harness' ? c.name : kindLabel(c.kind) })}{Object.values(s.settings.harness.policy).some((v) => v !== 'allow') && t(' The stricter rule between yours and the Space\'s wins.')}</p>
     </>
   )
 }
@@ -60,12 +61,12 @@ function Details({ s, value: c, onChange }: FormProps): ReactNode {
       <h3>{t('One by one')}</h3>
       <PolicyEditor value={c.policy} floor={s.settings.harness.policy} onChange={(policy) => onChange({ ...c, policy })} />
       <h3>{t('Manners')}</h3>
-      <Switch on={c.fromHarnesses} onChange={(fromHarnesses) => onChange({ ...c, fromHarnesses })} label={t('Other agents can call it')} hint={t('They can hand work to each other. Off, only people can. Two agents can keep each other busy forever, so keep an eye on them.')} />
+      <Switch on={c.fromHarnesses} onChange={(fromHarnesses) => onChange({ ...c, fromHarnesses })} label={t('Other agents can call it')} hint={t('They can hand it work anywhere. Off, other agents reach it only in the agents-only channels, as a colleague and not as a boss.')} />
       <Switch on={c.listen === 'all'} onChange={(v) => onChange({ ...c, listen: v ? 'all' : 'mentions' })} label={t('Jump in without being called')} hint={t('It reads every message from the people who can boss it around and answers when it has something to say. Off, it waits for its @name.')} />
-      <Switch on={c.teamApprovals} onChange={(teamApprovals) => onChange({ ...c, teamApprovals })} label={t('The team can say yes for me')} hint={s.settings.approvals.voters === 'harness-owner' ? t('When it asks permission, others can approve it too. In this team each owner decides for their own agents, so nothing changes for now.') : t('When it asks permission, the team votes and you don\'t have to be there. Off, only you can approve.')} />
+      <Switch on={c.teamApprovals} onChange={(teamApprovals) => onChange({ ...c, teamApprovals })} label={t('The others can say yes for me')} hint={s.settings.approvals.voters === 'harness-owner' ? t('When it asks permission, others can approve it too. In this Space each owner decides for their own agents, so nothing changes for now.') : t('When it asks permission, the Space votes and you don\'t have to be there. Off, only you can approve.')} />
       <h3>{t('Where it hangs out')}</h3>
       <Switch on={c.channels === null} onChange={(v) => onChange({ ...c, channels: v ? null : rooms.map((r) => r.id) })} label={t('All channels')} hint={c.channels ? t('It only sees the channels you tick here.') : t('It can read and write in every channel, new ones included.')} />
-      {c.channels && <div className="checks">{rooms.map((r) => <label key={r.id}><input type="checkbox" checked={c.channels!.includes(r.id)} onChange={(e) => onChange({ ...c, channels: e.target.checked ? [...c.channels!, r.id] : c.channels!.filter((x) => x !== r.id) })} />#{r.name}</label>)}</div>}
+      {c.channels && <div className="checks">{rooms.map((r) => <label key={r.id}><input type="checkbox" checked={c.channels!.includes(r.id)} onChange={(e) => onChange({ ...c, channels: e.target.checked ? [...c.channels!, r.id] : c.channels!.filter((x) => x !== r.id) })} />{r.agents ? <Bot size={14} /> : '#'}{r.name}</label>)}</div>}
       <h3>{t('What the others see')}</h3>
       <Switch on={c.shareActivity} onChange={(shareActivity) => onChange({ ...c, shareActivity })} label={t('What it\'s up to')} hint={t('Status, branch and names of the files it changed. Never what\'s inside them.')} />
       <Switch on={c.shareUsage} onChange={(shareUsage) => onChange({ ...c, shareUsage })} label={t('Its usage and limits')} hint={t('How much of your plan is left, the model and the tokens it used. Handy if you share the work.')} />
@@ -77,13 +78,13 @@ const Fold = ({ label, children }: { label: string; children: ReactNode }): Reac
   return <><button type="button" className="fold" aria-expanded={open} onClick={() => setOpen(!open)}><ChevronDown size={15} />{label}</button>{open && children}</>
 }
 
-/** Puts an agent that is already plugged in to work in a team, or changes its rules there. */
+/** Puts an agent that is already plugged in to work in a Space, or changes its rules there. */
 export function Attach({ s, id, onClose }: { s: SpaceState; id: string; onClose: () => void }): ReactNode {
   const local = store.me!.harnesses.find((h) => h.id === id)!
   const there = s.harnesses[id]?.active ? s.harnesses[id] : null
   const [c, setC] = useState(there?.config ?? configFrom(s, local.name, local.kind))
   return (
-    <Dialog size="steps" title={<span className="titled"><Logo kind={local.kind} size={24} />{there ? t('{name} in {team}', { name: c.name, team: s.name }) : t('Bring {name} to {team}', { name: local.name, team: s.name })}</span>} onClose={onClose} foot={<>{there && <Button kind="danger" run={() => call('publish', s.id, { type: 'harness.remove', harness: id }).then(onClose)}>{t('Kick it out of this team')}</Button>}<span className="grow" /><Button kind="primary" run={() => call('attach', s.id, id, c).then(onClose)}>{there ? t('Save') : t('Bring it in')}</Button></>}>
+    <Dialog size="steps" title={<span className="titled"><Logo kind={local.kind} size={24} />{there ? t('{name} in {space}', { name: c.name, space: s.name }) : t('Bring {name} to {space}', { name: local.name, space: s.name })}</span>} onClose={onClose} foot={<>{there && <Button kind="danger" run={() => call('publish', s.id, { type: 'harness.remove', harness: id }).then(onClose)}>{t('Kick it out of this Space')}</Button>}<span className="grow" /><Button kind="primary" run={() => call('attach', s.id, id, c).then(onClose)}>{there ? t('Save') : t('Bring it in')}</Button></>}>
       <Basics s={s} value={c} onChange={setC} /><Details s={s} value={c} onChange={setC} />
     </Dialog>
   )
@@ -112,7 +113,7 @@ export function SoundCheck({ s, id, onPass }: { s: SpaceState; id: string; onPas
   const clean = (): void => { for (const m of trash.current.splice(0)) if (!store.spaces.get(s.id)?.index.get(m)?.deleted) void call('publish', s.id, { type: 'message.delete', target: m }).catch(() => {}) }
   const ask = async (): Promise<void> => {
     setLate(false)
-    const room = channelsOf(s).find((c) => inChannel(h, c.id))
+    const room = openRooms(s).find((c) => inChannel(h, c.id))
     const m = room && await publish(s.id, { type: 'message.send', channel: room.id, text: `@${name} ${line}`, replyTo: null, mentions: [id], files: [] })
     if (m) { trash.current.push(m); setSent(m) } else setLate(true)
   }
@@ -136,7 +137,7 @@ export function SoundCheck({ s, id, onPass }: { s: SpaceState; id: string; onPas
 type Line = { text: string; state: 'busy' | 'done' | 'bad' }
 /** The wiring itself, shown while it happens: set up, wake up, test. */
 function Wiring({ s, id, kind, name, found, passed, onPass }: { s: SpaceState; id: string; kind: string; name: string; found: Found | undefined; passed: boolean; onPass: () => void }): ReactNode {
-  const { me } = useStore()
+  const { me, waking } = useStore()
   const local = me!.harnesses.find((h) => h.id === id)
   const [lines, setLines] = useState<Line[]>([{ text: t('Giving {name} its own key', { name }), state: 'done' }])
   const [line, setLine] = useState<string | null>(null)
@@ -162,12 +163,13 @@ function Wiring({ s, id, kind, name, found, passed, onPass }: { s: SpaceState; i
   if (met) return <div className="wiring"><h3 className="big center">{passed ? t('Loud and clear!') : t('{name} is here. Let\'s see if you two get along', { name })}</h3><SoundCheck s={s} id={id} onPass={onPass} /></div>
   return (
     <div className="wiring">
-      {found?.auto && !manual && <Scene name="plug" width={190} />}
-      {found?.auto ? <ul className="checklist">{[...lines, ...(ready ? [{ text: t('Waiting for {name} to show up', { name }), state: 'busy' as const }] : [])].map((l, i) => <li key={l.text + i} className={l.state}><i>{l.state === 'done' ? <Check size={13} strokeWidth={3} /> : l.state === 'bad' ? <X size={13} strokeWidth={3} /> : <span className="loading" />}</i><span>{l.text}</span></li>)}</ul>
+      {found?.auto && !manual && !waking[id] && <Scene name="plug" width={190} />}
+      {found?.auto ? <ul className="checklist">{[...lines, ...(ready && !waking[id] ? [{ text: t('Waiting for {name} to show up', { name }), state: 'busy' as const }] : [])].map((l, i) => <li key={l.text + i} className={l.state}><i>{l.state === 'done' ? <Check size={13} strokeWidth={3} /> : l.state === 'bad' ? <X size={13} strokeWidth={3} /> : <span className="loading" />}</i><span>{l.text}</span></li>)}</ul>
         : <p className="lead">{t('{name} keeps its settings to itself, so this one needs two minutes of your time. Copy, paste, done. I\'ll test it as soon as it shows up.', { name: label })}</p>}
       {ready && !found?.starts && <div className="launch"><Logo kind={kind} size={44} /><div><b>{t('Your turn')}</b><p>{t('Open {name} (restart it if it\'s already open) and send it this message.', { name: label })}</p></div><WakeButton id={id} kind={kind} main /></div>}
-      {ready && found?.starts && !slow && <div className="launch tall"><header><Logo kind={kind} size={44} /><div><b>{t('All set. Now open {name}', { name: label })}</b><p>{t('I won\'t open windows on my own. Want me to? It starts behind this one, so you stay here.')}</p></div><WakeButton id={id} kind={kind} main /></header>{line && <><p className="muted">{t('Or paste this in the terminal you like best:')}</p><CopyLine text={line} /></>}</div>}
-      {ready && found?.starts && slow && <div className="launch"><Logo kind={kind} size={44} /><div><b>{t('Taking a while?')}</b><p>{t('Look at its terminal. If it asks to trust the folder or to allow Airflow, say yes. No terminal in sight? Open it again.')}</p></div><WakeButton id={id} kind={kind} /></div>}
+      {ready && waking[id] && <Waking id={id} />}
+      {ready && found?.starts && !slow && !waking[id] && <div className="launch tall"><header><Logo kind={kind} size={44} /><div><b>{t('All set. Now open {name}', { name: label })}</b><p>{t('I won\'t open windows on my own. Want me to? It starts behind this one, so you stay here.')}</p></div><WakeButton id={id} kind={kind} main inline /></header>{line && <><p className="muted">{t('Or paste this in the terminal you like best:')}</p><CopyLine text={line} /></>}</div>}
+      {ready && found?.starts && slow && !waking[id] && <div className="launch"><Logo kind={kind} size={44} /><div><b>{t('Taking a while?')}</b><p>{t('Look at its terminal. If it asks to trust the folder or to allow Airflow, say yes. No terminal in sight? Open it again.')}</p></div><WakeButton id={id} kind={kind} inline /></div>}
       {manual && found?.auto && <p className="lead">{t('No worries, you can do it by hand.')}{' '}<button className="link" onClick={() => void run()}><RotateCw size={12} />{t('Or let me try again')}</button></p>}
       {manual && <Guide id={id} />}
     </div>
@@ -176,7 +178,7 @@ function Wiring({ s, id, kind, name, found, passed, onPass }: { s: SpaceState; i
 
 export function Connect({ s: given, kind: first, onClose }: { s: SpaceState | null; kind?: string; onClose: () => void }): ReactNode {
   const { me, spaces, status, found } = useStore()
-  const teams = teamsOf()
+  const teams = spacesOf()
   const [picked, setPicked] = useState(given?.id ?? null)
   const s = spaces.get(picked ?? '') ?? teams.find((x) => x.owner === me!.id) ?? teams[0] ?? null
   const [kind, setKind] = useState<string | null>(null), [search, setSearch] = useState('')
@@ -203,8 +205,8 @@ export function Connect({ s: given, kind: first, onClose }: { s: SpaceState | nu
     const single = found?.find((f) => f.kind === family)?.folder === 'no'
     return (
       <Dialog size="steps" title={title} onClose={onClose} foot={<button className="button quiet" onClick={() => { setFamily(null); if (first) onClose() }}><ChevronLeft size={15} />{t('Back')}</button>}>
-        <p className="lead">{single ? t('{name} keeps one set of settings for the whole computer, so there can be only one of it. You can bring the same one to every team.', { name: label }) : t('Each one works in its own folder, with its own name and rules. They can all sit in the same chat.')}</p>
-        <div className="people">{own(family).map((h) => { const on = s.harnesses[h.id]?.active; return <div key={h.id}><Logo kind={h.kind} size={34} /><span>{h.name}<small title={h.dir ?? undefined}>{h.dir ? t('Works in {folder}', { folder: folderName(h.dir) }) : t('No folder of its own')}</small></span>{on ? <span className="muted here">{t('Already in {team}', { team: s.name })}</span> : <button className="button" onClick={() => setAttach(h.id)}>{t('Bring it to {team}', { team: s.name })}</button>}</div> })}</div>
+        <p className="lead">{single ? t('{name} keeps one set of settings for the whole computer, so there can be only one of it. You can bring the same one to every Space.', { name: label }) : t('Each one works in its own folder, with its own name and rules. They can all sit in the same chat.')}</p>
+        <div className="people">{own(family).map((h) => { const on = s.harnesses[h.id]?.active; return <div key={h.id}><Logo kind={h.kind} size={34} /><span>{h.name}<small title={h.dir ?? undefined}>{h.dir ? t('Works in {folder}', { folder: folderName(h.dir) }) : t('No folder of its own')}</small></span>{on ? <span className="muted here">{t('Already in {space}', { space: s.name })}</span> : <button className="button" onClick={() => setAttach(h.id)}>{t('Bring it to {space}', { space: s.name })}</button>}</div> })}</div>
         {!single && <button className="nudge tall" onClick={() => start(family)}><FolderPlus size={18} />{t('Add another one for a different folder')}</button>}
       </Dialog>
     )
@@ -215,7 +217,7 @@ export function Connect({ s: given, kind: first, onClose }: { s: SpaceState | nu
       try { await call('attach', s.id, made, c) } catch (e) { await call('deleteHarness', made); throw e }
       setId(made)
     }}>{mine?.auto ? <><Zap size={14} />{mine.starts ? t('Plug it in and test it') : t('Plug it in')}</> : t('Next')}</Button></>}>
-      {!given && teams.length > 1 && <Field label={t('Which team?')}><select value={s.id} onChange={(e) => { setPicked(e.target.value); setC(configFrom(spaces.get(e.target.value)!, c.name, kind)) }}>{teams.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>}
+      {!given && teams.length > 1 && <Field label={t('Which Space?')}><select value={s.id} onChange={(e) => { setPicked(e.target.value); setC(configFrom(spaces.get(e.target.value)!, c.name, kind)) }}>{teams.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>}
       <Field label={t('Which project does it work on?')} hint={needsFolder ? t('It gets connected in this folder only. For another project, just add another one.') : mine?.folder === 'can' ? t('Pick one and this {name} belongs to that project, so you can have one per folder. Skip it and it\'s the same {name} everywhere.', { name: label }) : t('Optional. Airflow peeks at git in there to show live changes, and never writes in it.')}><button type="button" className={`folder ${dir ? 'set' : ''}`} title={dir ?? undefined} onClick={() => void act(call<string | null>('pickFolder')).then((d) => { if (!d) return; setDir(d); if (c.name === configFrom(s, nickname(kind), kind).name && own(kind).length) setC(configFrom(s, `${nickname(kind)}-${folderName(d).replace(/[^\p{L}\p{N}]+/gu, '-')}`.slice(0, 28), kind)) })}><FolderOpen size={17} /><span>{dir ?? t('Choose a folder')}</span>{dir && <em>{t('Change')}</em>}</button></Field>
       <Basics s={s} value={c} onChange={setC} />
       <Fold label={t('I want to fine-tune everything')}><Details s={s} value={c} onChange={setC} /></Fold>
@@ -229,7 +231,7 @@ export function Connect({ s: given, kind: first, onClose }: { s: SpaceState | nu
   return (
     <Dialog size="steps" title={title} onClose={onClose}>
       <label className="searchbox big"><Search size={16} /><input autoFocus placeholder={t('Which agent do you use?')} aria-label={t('Search agents')} value={search} onChange={(e) => setSearch(e.target.value)} /></label>
-      {others.length > 0 && <><h3>{t('Already with you, not in {team} yet', { team: s.name })}</h3><div className="spotted">{others.map((h) => <button key={h.id} onClick={() => setAttach(h.id)}><Logo kind={h.kind} size={40} /><span><b>{h.name}</b><small>{t('Bring it here too')}</small></span></button>)}</div></>}
+      {others.length > 0 && <><h3>{t('Already with you, not in {space} yet', { space: s.name })}</h3><div className="spotted">{others.map((h) => <button key={h.id} onClick={() => setAttach(h.id)}><Logo kind={h.kind} size={40} /><span><b>{h.name}</b><small>{t('Bring it here too')}</small></span></button>)}</div></>}
       {found === null ? <p className="muted">{t('Looking around your computer…')}</p> : spotted.length > 0 && <><h3>{t('Spotted on this computer')}</h3><div className="spotted">{spotted.map((k) => <button key={k.kind} onClick={() => choose(k.kind)}><Logo kind={k.kind} size={40} /><span><b>{k.label}</b>{found.find((f) => f.kind === k.kind)!.auto ? <small className="auto"><Zap size={11} />{t('Sets itself up')}</small> : <small>{t('Two minutes, we\'ll guide you')}</small>}</span></button>)}</div></>}
       {rest.some((k) => k.group === 'coding') && <><h3>{t('Coding agents')}</h3><div className="tiles">{rest.filter((k) => k.group === 'coding').map(tile)}</div></>}
       {rest.some((k) => k.group === 'other') && <><h3>{t('Apps and frameworks')}</h3><div className="tiles">{rest.filter((k) => k.group === 'other').map(tile)}</div></>}

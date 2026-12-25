@@ -3,7 +3,7 @@
 ## Design
 
 - **Identity.** A random 32-byte seed gives an Ed25519 signing key and an X25519 key. Your public key is your id. The seed is also your recovery key: whoever has it is you.
-- **Messages.** Every event is signed by its author, then encrypted with AES-256-GCM under the key of the team or direct chat. Signature and encryption are bound to that chat and key epoch. Attachments are encrypted as well.
+- **Messages.** Every event is signed by its author, then encrypted with AES-256-GCM under the key of the Space or direct chat. Signature and encryption are bound to that chat and key epoch. Attachments are encrypted as well.
 - **Rules.** Roles, votes and permissions are checked by every client while it reads the log, not by the relay.
 - **Membership.** Chat keys are sealed to each member. When somebody leaves or is removed, the key changes. Clients refuse a new key that no admin announced.
 - **Invites.** The secret is in the part of the link after `#`, which browsers do not send. The relay checks a value derived from it.

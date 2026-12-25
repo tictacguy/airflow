@@ -67,7 +67,7 @@ export const Dot = ({ state }: { state: HarnessLive['state'] | 'pending' | 'done
 )
 
 /** `size` fixes the height too, so that a window with tabs or steps stays still while its content changes. */
-export function Dialog({ title, onClose, children, size = '', nav, foot }: { title: ReactNode; onClose: () => void; children: ReactNode; size?: '' | 'wide' | 'steps' | 'tabs' | 'view'; nav?: ReactNode; foot?: ReactNode }): ReactNode {
+export function Dialog({ title, onClose, children, size = '', nav, foot }: { title: ReactNode; onClose: () => void; children: ReactNode; size?: '' | 'wide' | 'steps' | 'tabs' | 'view' | 'space'; nav?: ReactNode; foot?: ReactNode }): ReactNode {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => { ref.current?.showModal() }, [])
   return (

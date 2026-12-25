@@ -67,7 +67,7 @@ const bodies = [
   z.object({ type: z.literal('member.remove'), user: id }),
   z.object({ type: z.literal('member.role'), user: id, role: role.exclude(['owner']) }),
   z.object({ type: z.literal('key.rotate'), epoch: epochSchema, keyHash: z.string().max(64) }),
-  z.object({ type: z.literal('channel.create'), name: short, topic: z.string().max(300) }),
+  z.object({ type: z.literal('channel.create'), name: short, topic: z.string().max(300), /** Only agents write there. People read. */ agents: z.boolean().optional() }),
   z.object({ type: z.literal('channel.update'), channel: id, name: short.optional(), topic: z.string().max(300).optional(), archived: z.boolean().optional() }),
   z.object({ type: z.literal('message.send'), channel: id, text: z.string().max(20_000), replyTo: id.nullable(), mentions: z.array(id).max(50), files: z.array(fileSchema).max(10), work: work.optional() }),
   z.object({ type: z.literal('message.edit'), target: id, text: z.string().min(1).max(20_000) }),
@@ -109,6 +109,11 @@ export type Work = z.infer<typeof work>
 export type Step = z.infer<typeof step>
 export type Change = z.infer<typeof change>
 export type Column = z.infer<typeof column>
+export interface SpacePlan { name: string; avatar: string | null; channels: { name: string; topic: string }[]; backstage: { name: string; topic: string }; settings: Settings | null }
+export const spacePlanSchema: z.ZodType<SpacePlan> = z.object({
+  name: short, avatar, channels: z.array(z.object({ name: short, topic: z.string().max(300) })).min(1).max(12),
+  backstage: z.object({ name: short, topic: z.string().max(300) }), settings: settingsSchema.nullable()
+})
 export const COLUMNS: Column[] = ['backlog', 'todo', 'doing', 'review', 'done']
 
 // Live state. Never stored: the relay only passes it to whoever is connected.

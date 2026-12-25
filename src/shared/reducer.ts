@@ -4,7 +4,7 @@
 import type { Body, Capability, Column, DecisionRule, FileRef, HarnessConfig, Policy, Role, Settings, SpaceEvent, Verdict, Work } from './events.ts'
 
 export interface Member { id: string; name: string; avatar: string | null; boxKey: string; role: Role; active: boolean }
-export interface Channel { id: string; name: string; topic: string; archived: boolean }
+export interface Channel { id: string; name: string; topic: string; archived: boolean; /** A room where only agents write, so that they do not fill the chats of people. */ agents: boolean }
 export interface Harness { id: string; owner: string; config: HarnessConfig; active: boolean; /** The repository it works on, as it says itself. */ repo: string | null }
 export interface Poll {
   id: string; question: string; options: string[]; detail: string; capability: Capability | null; approval: boolean
@@ -64,15 +64,17 @@ export function effectivePolicy(s: SpaceState, h: Harness): Policy {
   return out
 }
 
-/** Whether a message from `author` may be delivered to the harness as an instruction. */
-export function mayInstruct(s: SpaceState, h: Harness, author: string): boolean {
+/** Whether a message from `author` may be delivered to the harness. In the rooms of the agents (`backstage`) they can always reach each other. */
+export function mayInstruct(s: SpaceState, h: Harness, author: string, backstage = false): boolean {
   if (!h.active || author === h.id) return false
   const other = s.harnesses[author]
-  if (other) return h.config.fromHarnesses && other.active
+  if (other) return other.active && (h.config.fromHarnesses || backstage)
   if (author === h.owner) return true
   if (h.config.instruct === 'owner') return false
   return atLeast(s, author, ({ admins: 'admin', moderators: 'moderator', members: 'member' } as const)[h.config.instruct])
 }
+/** The rooms of the agents, those still open. */
+export const backstages = (s: SpaceState): Channel[] => Object.values(s.channels).filter((c) => c.agents && !c.archived)
 export const inChannel = (h: Harness, channel: string): boolean => h.config.channels === null || h.config.channels.includes(channel)
 
 export function eligibleVoters(s: SpaceState, poll: Pick<Poll, 'rule'>, author: string): string[] {
@@ -113,7 +115,7 @@ const actsInChannel = (s: SpaceState, author: string, channel: string): boolean 
   const c = s.channels[channel]
   if (!c || c.archived) return false
   const h = s.harnesses[author]
-  return h ? inChannel(h, channel) : true
+  return h ? inChannel(h, channel) : !c.agents
 }
 const managesTasks = (s: SpaceState, author: string): boolean =>
   s.harnesses[author] ? s.settings.harness.tasks : can(s, author, 'manageTasks')
@@ -157,11 +159,13 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
   },
   'channel.create': (s, e, b) => {
     if (!can(s, e.author, 'createChannels')) return DENIED
-    s.channels[e.id] = { id: e.id, name: b.name, topic: b.topic, archived: false }
+    s.channels[e.id] = { id: e.id, name: b.name, topic: b.topic, archived: false, agents: s.kind === 'team' && !!b.agents }
   },
   'channel.update': (s, e, b) => {
     const c = s.channels[b.channel]
     if (!c || !can(s, e.author, 'createChannels')) return DENIED
+    // One room for people and one for agents always stay.
+    if (b.archived && !c.archived && !Object.values(s.channels).some((x) => x !== c && !x.archived && x.agents === c.agents)) return 'the last one of its kind has to stay'
     if (b.name !== undefined) c.name = b.name
     if (b.topic !== undefined) c.topic = b.topic
     if (b.archived !== undefined) c.archived = b.archived
@@ -199,7 +203,8 @@ const handlers: { [T in Body['type']]: Handler<T> } = {
     if (!who.length) delete m.reactions[b.emoji]
   },
   'poll.create': (s, e, b) => {
-    if (!actsInChannel(s, e.author, b.channel)) return DENIED
+    // People cannot answer in a room of agents, so nothing is asked there.
+    if (!actsInChannel(s, e.author, b.channel) || s.channels[b.channel].agents) return DENIED
     const h = s.harnesses[e.author]
     // Approvals are the safety path, so they work even where harness polls are switched off.
     if (b.approval ? !h : h ? !s.settings.harness.polls : !can(s, e.author, 'createPolls')) return DENIED

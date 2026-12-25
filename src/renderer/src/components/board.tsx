@@ -48,7 +48,7 @@ export function Board({ s }: { s: SpaceState }): ReactNode {
   )
 }
 function Card({ s, x, onClose }: { s: SpaceState; x: Task; onClose: () => void }): ReactNode {
-  const h = x.assignee ? s.harnesses[x.assignee] : undefined, room = roomOf(s, x.channel)
+  const h = x.assignee ? s.harnesses[x.assignee] : undefined, room = roomOf(s, x.channel && !s.channels[x.channel]?.agents ? x.channel : null)
   const ask = h?.active && room && mayInstruct(s, h, store.me!.id)
   return (
     <Dialog title={x.title} onClose={onClose} foot={ask && <><span className="grow" /><button className="button primary" onClick={() => { onClose(); openChannel(s.id, room); prefill(room, t('@{name} about "{title}": ', { name: h.config.name, title: x.title })) }}><MessageCircle size={15} />{t('Ask about it')}</button></>}>

@@ -1,7 +1,7 @@
 {
   "name": "airflow",
   "productName": "Airflow",
-  "version": "0.4.0",
+  "version": "0.1.4",
   "description": "Team chat for people and their coding agents. End-to-end encrypted, works with any harness that speaks MCP.",
   "license": "MIT",
   "author": "tictacguy",

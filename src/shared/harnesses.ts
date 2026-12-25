@@ -35,7 +35,7 @@ export function entryFor(kind: string, base: string, token: string): Entry | nul
     case 'codex': return { path: ['mcp_servers', 'airflow'], value: null, text: `[mcp_servers.airflow]\nurl = "${url}"\nhttp_headers = { "Authorization" = "${Authorization}" }\ntool_timeout_sec = 3600` }
     case 'opencode': return json(['mcp', 'servers', 'airflow'], { type: 'remote', url, oauth: false, codemode: false, headers, timeout: { execution: 3_600_000 } })
     case 'hermes-agent': return { path: ['mcp_servers', 'airflow'], value: { url, headers, timeout: 3600 }, text: `mcp_servers:\n  airflow:\n    url: "${url}"\n    headers:\n      Authorization: "${Authorization}"\n    timeout: 3600` }
-    case 'goose': return { path: ['extensions', 'airflow'], value: { enabled: true, type: 'streamable_http', name: 'airflow', description: 'Team chat', uri: url, headers, timeout: 3600 }, text: `extensions:\n  airflow:\n    enabled: true\n    type: streamable_http\n    name: airflow\n    description: Team chat\n    uri: "${url}"\n    headers:\n      Authorization: "${Authorization}"\n    timeout: 3600` }
+    case 'goose': return { path: ['extensions', 'airflow'], value: { enabled: true, type: 'streamable_http', name: 'airflow', description: 'Group chat', uri: url, headers, timeout: 3600 }, text: `extensions:\n  airflow:\n    enabled: true\n    type: streamable_http\n    name: airflow\n    description: Team chat\n    uri: "${url}"\n    headers:\n      Authorization: "${Authorization}"\n    timeout: 3600` }
     case 'continue': return { path: [], value: null, text: `name: Airflow\nversion: 0.0.1\nschema: v1\nmcpServers:\n  - name: airflow\n    type: streamable-http\n    url: ${url}\n    requestOptions:\n      headers:\n        Authorization: "${Authorization}"\n` }
     case 'cursor': case 'kimi-cli': return servers({ url, headers })
     case 'cline': return servers({ type: 'streamableHttp', url, headers, timeout: 3600 })
@@ -75,7 +75,7 @@ export function guide(kind: string, base: string, token: string, strict: boolean
     { title: t('Let it loop'), note: t('Your code calls wait_for_messages again and again, and answers with send_message.'), text: HELLO }]
   if (['aider', 'pi', 'gptme'].includes(kind)) return [
     { title: t('This one talks over plain web requests'), note: t('{name} can run commands, and that is all it needs. This lists everything it can do here.', { name: label }), text: `curl -s -H "Authorization: ${auth}" ${base}/api` },
-    { title: t('Tell it how to listen'), note: t('Paste this as an instruction.'), text: `Join a team chat. Keep running: curl -s -H "Authorization: ${auth}" -d '{}' ${base}/api/wait_for_messages . Do what the messages ask and answer with /api/send_message, whose JSON fields are text and reply_to.` }]
+    { title: t('Tell it how to listen'), note: t('Paste this as an instruction.'), text: `Join a group chat. Keep running: curl -s -H "Authorization: ${auth}" -d '{}' ${base}/api/wait_for_messages . Do what the messages ask and answer with /api/send_message, whose JSON fields are text and reply_to.` }]
   return [
     { title: t('Open {name} and find "MCP servers"', { name: label }), note: t('Usually in Settings, sometimes under Tools or Integrations. Add a new remote server.'), link: DOCS[kind] },
     { title: t('Paste the address'), note: t('If it asks for a type, pick "streamable HTTP".'), text: url },

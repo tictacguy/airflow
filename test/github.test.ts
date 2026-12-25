@@ -56,6 +56,31 @@ test('your own repositories come page by page, and only with an account', async 
   assert.deepEqual([mine.length, mine[0].private, mine[0].description, mine[102].repo], [103, true, '', 'ann/2-2'])
   s.close()
 })
+test('each part of a repository says if the token may read it', async () => {
+  const s = await serve((u) => {
+    if (u.pathname === '/graphql') return [200, { data: { repository: { discussions: { nodes: [{ number: 4, title: 'hello', url: 'u', updatedAt: 'x', author: null, category: { name: 'Ideas' }, comments: { totalCount: 2 } }] } } } }]
+    const p = u.pathname.replace('/repos/a/b', '')
+    if (p === '') return [200, { private: true, stargazers_count: 0, default_branch: 'main', has_issues: false, has_wiki: false, has_discussions: true, has_projects: true, permissions: { admin: false } }]
+    if (p === '/actions/runs') return [403, { message: 'Resource not accessible by personal access token' }]
+    if (p === '/dependabot/alerts') return [403, { message: 'Dependabot alerts are disabled for this repository.' }]
+    if (p === '/contents' || p === '/contents/') return [200, [{ name: 'b.ts', path: 'b.ts', type: 'file', size: 3 }, { name: 'src', path: 'src', type: 'dir' }, { name: 'README.md', path: 'README.md', type: 'file', size: 4 }]]
+    if (p === '/contents/README.md') return [200, { encoding: 'base64', content: Buffer.from('# Hi').toString() && Buffer.from('# Hi').toString('base64') }]
+    if (p === '/commits') return [200, [{ sha: 'abc', commit: { message: 'first\n\nmore', author: { name: 'Ann' }, committer: { date: 'x' } }, author: null }]]
+    return [200, []]
+  })
+  const vault = { data: { githubToken: 't' as string | null }, save: () => {} } as unknown as Vault
+  const gh = new GitHub(vault, s.base, s.base)
+  const r = await gh.load('a/b')
+  assert.deepEqual(r.access, { code: 'ok', issues: 'off', pulls: 'ok', discussions: 'ok', actions: 'token', projects: 'token', wiki: 'off', security: 'off', insights: 'ok', releases: 'ok', settings: 'token' })
+  assert.deepEqual([r.discussions[0].topic, r.discussions[0].author], ['Ideas', 'ghost'])
+  const tree = await gh.page('a/b', 'tree', { path: '../..' })
+  assert.deepEqual([tree.entries.map((x) => x.name), tree.readme?.text, tree.last?.title, tree.last?.author], [['src', 'b.ts', 'README.md'], '# Hi', 'first', 'Ann'])
+  await assert.rejects(gh.page('a/b', 'constructor' as 'tree', {}), /not found/)
+  vault.data!.githubToken = null; r.fetchedAt = 0
+  const open = await gh.load('a/b')
+  assert.deepEqual([open.access.security, open.access.projects, open.access.settings], ['none', 'none', 'none'])
+  s.close()
+})
 test('the repository of a folder is read from its remote address', () => {
   for (const x of ['https://github.com/ann/app.git', 'git@github.com:ann/app.git', 'ssh://git@github.com/ann/app', 'https://ann:secret@github.com/ann/app/']) assert.equal(repoOf(x), 'ann/app', x)
   for (const x of ['https://gitlab.com/ann/app', 'https://github.com.evil.net/ann/app', '/home/ann/app', '']) assert.equal(repoOf(x), null, x)

@@ -2,7 +2,7 @@
 
 The relay orders encrypted events, stores them, and passes them on. It cannot read them. The app uses `wss://airflow-net.it` unless you enter another address when you create your identity ("I already have an account").
 
-Everybody in a team must use the same relay.
+Everybody in a Space must use the same relay.
 
 ```sh
 cd relay

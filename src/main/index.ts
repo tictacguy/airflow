@@ -9,7 +9,7 @@ import { basename, join } from 'node:path'
 import { z } from 'zod'
 import { b64, identity, newKey, safetyNumber, unb64 } from './crypto.ts'
 import { Engine } from './engine.ts'
-import { GitHub, GITHUB_CLIENT_ID } from './github.ts'
+import { GitHub, GITHUB_CLIENT_ID, type GhPages } from './github.ts'
 import { HarnessHost } from './harness-host.ts'
 import { Monitor } from './monitor.ts'
 import { mimeOf } from './tools.ts'
@@ -17,13 +17,14 @@ import { DEFAULT_RELAY, Vault } from './vault.ts'
 import { gifs } from './giphy.ts'
 import { connect, detect, disconnect, models, refresh, seated, starter, which, type Machine } from './connect.ts'
 import { download, look, type Release } from './update.ts'
-import { bodySchema, fileSchema, harnessConfigSchema } from '../shared/events.ts'
+import { wakeUp } from './wake.ts'
+import { bodySchema, fileSchema, harnessConfigSchema, spacePlanSchema } from '../shared/events.ts'
 import { LANGUAGES, setLanguage, t, type Language } from '../shared/i18n.ts'
 import { guide, HELLO } from '../shared/harnesses.ts'
 import { eligibleVoters } from '../shared/reducer.ts'
-import type { Boot, Me, Push, SpaceDump } from '../shared/ipc.ts'
+import type { Boot, Me, Push, SpaceDump, WakeStep } from '../shared/ipc.ts'
 
-// A second identity on the same machine, for trying a team on your own.
+// A second identity on the same machine, for trying a space on your own.
 const profile = process.env.AIRFLOW_PROFILE?.replace(/[^\w-]/g, '')
 if (profile) app.setPath('userData', join(app.getPath('appData'), `Airflow-${profile}`))
 if (!app.requestSingleInstanceLock()) app.exit()
@@ -90,7 +91,8 @@ function notify(space: string, ev: import('../shared/events.ts').SpaceEvent): vo
   if (!m) return
   const wanted = m.poll ? eligibleVoters(s, m.poll, m.author).includes(engine.me.id)
     : s.kind === 'dm' || m.mentions.includes(engine.me.id) || (m.replyTo !== null && mine(s.index.get(m.replyTo)?.author ?? ''))
-  if (!wanted) return
+  // What agents say to each other never disturbs anybody.
+  if (!wanted || s.channels[m.channel].agents) return
   const who = s.harnesses[ev.author]?.config.name ?? s.members[ev.author]?.name ?? 'Airflow'
   const n = new Notification({ title: m.poll ? t('{name} needs a decision', { name: who }) : who, subtitle: s.kind === 'dm' ? undefined : `${s.name} / #${s.channels[m.channel].name}`, body: m.text.slice(0, 200) || t('Sent a file') })
   n.on('click', () => { win?.show(); win?.focus(); send({ t: 'show', space, channel: m.channel }) })
@@ -122,6 +124,21 @@ async function wire(id: string): Promise<string[]> {
   h.auto = true; vault.save(); pushMe()
   return done
 }
+const waking = new Map<string, AbortController>()
+/** Opens an agent and tells the window how it goes. Returns true when its hello message has to be pasted by hand. */
+function rouse(id: string, again = false): boolean {
+  const h = E().harness(id), s = starter(machine(), h)
+  if (!s || (again && s.pasted)) throw new Error(again ? 'close it and open it again yourself' : 'open it yourself and send it the hello message')
+  if (hostError) throw new Error(hostError)
+  if (s.pasted) clipboard.writeText(HELLO)
+  if (again) monitor.replace(h.id)
+  waking.get(id)?.abort()
+  const stop = new AbortController(); waking.set(id, stop)
+  const tell = (step: WakeStep): void => { if (!stop.signal.aborted) send({ t: 'wake', id, step }) }
+  void wakeUp(h, { machine: machine(), base: base(), watch: { seen: (x) => monitor.seen(x), state: (x) => monitor.snapshot(x).state }, script: s, open: openBehind, tell, signal: stop.signal })
+    .catch(() => tell('closed')).finally(() => { if (waking.get(id) === stop) waking.delete(id) })
+  return s.pasted
+}
 /** Everything the window can ask for. Nothing else crosses the bridge. */
 const api: Record<string, (...a: any[]) => unknown> = {
   boot: (): Boot => ({
@@ -145,7 +162,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
     pushMe()
   },
   publish: (space, body) => E().publish(text.parse(space), bodySchema.parse(body)),
-  createTeam: (name) => E().createTeam(text.parse(name)),
+  createSpace: (input) => { const plan = spacePlanSchema.parse(input); return E().createSpace(plan.name, plan) },
   openLink: (link) => E().openLink(text.parse(link)),
   acceptDirect: (id) => E().join(text.parse(id)),
   leave: (id) => E().leave(text.parse(id)),
@@ -173,23 +190,12 @@ const api: Record<string, (...a: any[]) => unknown> = {
   detect: () => detect(machine()),
   connect: (id) => wire(text.parse(id)),
   strict: async (id, on) => { const h = E().harness(text.parse(id)); h.strict = on === true; vault.save(); if (h.auto) await wire(h.id); pushMe() },
-  startHarness: async (id) => {
-    const h = E().harness(text.parse(id)), s = starter(machine(), h)
-    if (!s) throw new Error('open it yourself and send it the hello message')
-    if (s.pasted) clipboard.writeText(HELLO)
-    await openBehind(s.file)
-    return s.pasted
-  },
+  startHarness: (id) => rouse(text.parse(id)),
   startLine: (id) => starter(machine(), E().harness(text.parse(id)))?.line ?? null,
   models: (id) => models(machine(), E().harness(text.parse(id))),
   // A model is chosen when an agent opens. One that is already open keeps its own until it is opened again.
   setModel: (id, model: string | null) => { E().harness(text.parse(id)).model = z.string().regex(/^[\w.@:/-]{1,120}$/).nullable().parse(model); vault.save(); pushMe() },
-  reopen: async (id) => {
-    const h = E().harness(text.parse(id)), s = starter(machine(), h)
-    if (!s || s.pasted) throw new Error('close it and open it again yourself')
-    monitor.replace(h.id)
-    await openBehind(s.file)
-  },
+  reopen: (id) => { rouse(text.parse(id), true) },
   halt: (id) => { monitor.halt(E().harness(text.parse(id)).id) },
   attach: (space, id, config) => E().attach(text.parse(space), text.parse(id), harnessConfigSchema.parse(config)),
   deleteHarness: async (id) => {
@@ -197,6 +203,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
     // Its token stops working in any case, even when its settings file cannot be cleaned.
     const left = h.auto ? await disconnect(machine(), h).then(() => null, (e: Error) => e.message) : null
     await E().deleteHarness(h.id)
+    waking.get(h.id)?.abort()
     if (left) throw new Error(t('unplugged, but its settings still mention Airflow: {files}', { files: left }))
   },
   guide: (id) => { const h = E().harness(text.parse(id)); return guide(h.kind, base(), h.token, !!h.strict) },
@@ -212,6 +219,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
   },
 
   repo: (repo, force) => github.load(text.parse(repo), force === true),
+  repoPage: (repo, what, ask) => github.page(text.parse(repo), text.parse(what) as keyof GhPages, z.object({ at: z.string().max(250), path: z.string().max(2000), id: z.string().regex(/^[0-9a-f]{1,40}$/) }).partial().parse(ask)),
   githubToken: async (token: string | null) => { const login = await github.setToken(token?.trim() || null); pushMe(); return login },
   githubLogin: async () => { const login = await github.deviceLogin((c) => { send({ t: 'device', ...c }); void shell.openExternal('https://github.com/login/device') }); pushMe(); return login },
 

@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { locale, setLanguage, t } from '../../shared/i18n.ts'
 import type { Body, HarnessLive, SpaceEvent } from '../../shared/events.ts'
-import type { Boot, Me, Push, SpaceDump } from '../../shared/ipc.ts'
+import type { Boot, Me, Push, SpaceDump, WakeStep } from '../../shared/ipc.ts'
 import { apply, emptySpace, eligibleVoters, type Message, type SpaceState } from '../../shared/reducer.ts'
 import type { Found } from '../../main/connect.ts'
 import type { Viewing } from './components/viewer.tsx'
@@ -15,16 +15,18 @@ export type View =
 
 export const store = {
   ready: false, me: null as Me | null, status: 'offline', spaces: new Map<string, SpaceState>(), errors: {} as Record<string, string | null>,
-  /** Everything that happened in a team, in order. */
+  /** Everything that happened in a Space, in order. */
   logs: new Map<string, SpaceEvent[]>(),
   live: {} as Record<string, HarnessLive & { at: number }>, typing: {} as Record<string, { user: string; at: number }[]>,
   view: { at: 'inbox', filter: 'all', open: null } as View, link: null as string | null, toast: null as { text: string; bad: boolean } | null,
   device: null as { userCode: string; url: string } | null,
   /** Windows that can be opened from many places. */
-  connect: null as { space: string | null; kind?: string } | null, add: false, settings: false as boolean | 'github' | 'gifs', tour: false, jump: false,
+  connect: null as { space: string | null; kind?: string } | null, add: false, building: false, settings: false as boolean | 'me' | 'github' | 'gifs', tour: false, jump: false,
   viewer: null as Viewing | null, diff: null as { agent: string; path: string } | null, jumpTo: null as string | null,
   /** Models that each of your agents can be opened with. Null when Airflow cannot choose. */
   models: {} as Record<string, string[] | null>,
+  /** Agents that are being opened, and how far they got. */
+  waking: {} as Record<string, { steps: { step: WakeStep; at: number }[]; pasted: boolean }>, waker: null as string | null,
   /** Agents whose model was changed while they were open. */
   stale: new Set<string>(),
   /** Agents that live on this computer. Null until somebody looked. */
@@ -61,7 +63,7 @@ export async function act<T>(work: Promise<T>): Promise<T | undefined> {
   try { return await work } catch (e) { toast((e as Error).message, true); return undefined }
 }
 export const publish = (space: string, body: Body): Promise<string | undefined> => act(call<string>('publish', space, body))
-export const show = (patch: Partial<Pick<typeof store, 'connect' | 'add' | 'settings' | 'tour' | 'fresh' | 'jump' | 'update' | 'viewer' | 'diff'>>): void => { Object.assign(store, patch); changed() }
+export const show = (patch: Partial<Pick<typeof store, 'connect' | 'add' | 'settings' | 'tour' | 'fresh' | 'jump' | 'update' | 'viewer' | 'diff' | 'waker' | 'building'>>): void => { Object.assign(store, patch); changed() }
 /** Small choices about how the window looks. They stay on this computer. */
 export const pref = (key: string, fallback: boolean): boolean => { const v = localStorage.getItem(key); return v === null ? fallback : v === '1' }
 export function setPref(key: string, on: boolean): void { localStorage.setItem(key, on ? '1' : '0'); changed() }
@@ -112,7 +114,7 @@ export async function start(): Promise<void> {
       else store.typing[p.live.channel] = [...(store.typing[p.live.channel] ?? []).filter((x) => x.user !== p.author), { user: p.author, at: Date.now() }]
       // People who stopped writing disappear on time, not at the next round.
       if (p.live.type === 'typing') setTimeout(changed, 6100)
-    } else if (p.t === 'link') store.link = p.link
+    } else if (p.t === 'wake') { const w = (store.waking[p.id] ??= { steps: [], pasted: false }); w.steps = [...w.steps, { step: p.step, at: Date.now() }] } else if (p.t === 'link') store.link = p.link
     else if (p.t === 'device') store.device = p
     else if (p.t === 'show') openChannel(p.space, p.channel)
     else if (p.t === 'update') { if (store.update) store.update = { ...store.update, percent: p.percent } }
@@ -156,12 +158,16 @@ export const isMine = (id: string): boolean => id === store.me?.id
 export const peerOf = (s: SpaceState): string => s.peers.find((p) => !isMine(p)) ?? s.owner
 export const spaceName = (s: SpaceState): string => (s.kind === 'dm' ? s.members[peerOf(s)]?.name ?? t('New friend') : s.name)
 export const isRequest = (s: SpaceState): boolean => s.kind === 'dm' && !s.members[store.me!.id]?.active
-export const teamsOf = (): SpaceState[] => [...store.spaces.values()].filter((s) => s.kind === 'team')
+export const spacesOf = (): SpaceState[] => [...store.spaces.values()].filter((s) => s.kind === 'team')
 export const agentsOf = (s: SpaceState): SpaceState['harnesses'][string][] => Object.values(s.harnesses).filter((h) => h.active)
 export const channelsOf = (s: SpaceState): SpaceState['channels'][string][] => Object.values(s.channels).filter((c) => !c.archived)
+/** Channels where people write. */
+export const openRooms = (s: SpaceState): SpaceState['channels'][string][] => channelsOf(s).filter((c) => !c.agents)
 export const channelTitle = (s: SpaceState, ch: string): string => (s.kind === 'dm' ? spaceName(s) : s.channels[ch]?.name ?? '')
-export const roomOf = (s: SpaceState, channel: string | null): string | undefined => (channel && s.channels[channel] && !s.channels[channel].archived ? channel : channelsOf(s)[0]?.id)
+export const roomOf = (s: SpaceState, channel: string | null): string | undefined => (channel && s.channels[channel] && !s.channels[channel].archived ? channel : openRooms(s)[0]?.id)
 export function unread(s: SpaceState, channel: string): number {
+  // Agents talking to each other are there to be read, not to be answered.
+  if (s.channels[channel]?.agents) return 0
   const from = store.me?.read[s.id]?.[channel] ?? 0
   let n = 0
   for (let i = s.messages.length - 1; i >= 0 && s.messages[i].seq > from; i--) { const m = s.messages[i]; if (m.channel === channel && !m.deleted && !isMine(m.author)) n++ }
@@ -172,7 +178,7 @@ export const needsMe = (s: SpaceState, m: Message): boolean =>
 export interface Conversation { space: SpaceState; channel: string; last: Message | null; unread: number; decisions: number; mentioned: boolean }
 export function conversations(): Conversation[] {
   const me = store.me!.id
-  return [...store.spaces.values()].flatMap((s) => channelsOf(s).map((c) => {
+  return [...store.spaces.values()].flatMap((s) => openRooms(s).map((c) => {
     const list = s.messages.filter((m) => m.channel === c.id && !m.deleted)
     return { space: s, channel: c.id, last: list.at(-1) ?? null, unread: unread(s, c.id), decisions: list.filter((m) => needsMe(s, m)).length, mentioned: list.some((m) => m.mentions.includes(me)) }
   })).sort((a, b) => (b.last?.ts ?? 0) - (a.last?.ts ?? 0))

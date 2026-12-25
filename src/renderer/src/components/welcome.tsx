@@ -24,7 +24,7 @@ const slides = (): { title: string; text: string; tint: string; stage: ReactNode
     stage: <div className="mock composer-mock"><div className="mock menu-mock">{['claude-code', 'codex', 'opencode'].map((k, i) => <div key={k} className={i === 0 ? 'on' : ''}><Logo kind={k} size={24} /><b>{kindLabel(k)}</b><Dot state="listening" /></div>)}</div><p><AtSign size={17} /><Typed text="claude make it dark mode pls" /></p></div>
   },
   {
-    title: t('You\'re still the boss'), text: t('Pushing, deleting, shipping: agents ask first. You say yes or no, or let the whole team vote on it.'), tint: '#e5d8f8',
+    title: t('You\'re still the boss'), text: t('Pushing, deleting, shipping: agents ask first. You say yes or no, or let everybody vote on it.'), tint: '#e5d8f8',
     stage: <div className="mock boss-mock"><header><Logo kind="claude-code" size={30} /><span><b>{t('Claude wants to push to GitHub')}</b><small>{t('3 files, +48 -12')}</small></span></header><div className="row"><span className="fake yes"><span>{t('Approve')}</span><Check size={16} strokeWidth={3} /></span><span className="fake">{t('Nope')}</span></div><MousePointer2 className="pointer" size={26} fill="#1f1f1f" stroke="#fff" /></div>
   },
   {
