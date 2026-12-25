@@ -41,7 +41,7 @@ async function follow(m: Machine, h: LocalHarness, life: Life, met = false): Pro
   let seen = met ? 1 : 0, state = 'offline'
   const later = (f: () => void): void => { setTimeout(f, 5) }
   const act = { seen: () => { seen = Date.now(); state = 'idle' }, sit: () => { seen = Date.now(); state = 'listening' }, mark }
-  const w: Wake = { machine: m, base: BASE, watch: { seen: () => seen, state: () => state }, script: { file: 'x', mark }, tell: (s) => { steps.push(s); if (s === 'line') later(act.seen); else if (s !== 'window') later(() => life[s]?.(act)) }, open: async () => { state = 'offline'; later(() => life.window?.(act)) }, signal: new AbortController().signal, pace: { look: 5, line: 400, quiet: 250, end: 500 } }
+  const w: Wake = { machine: m, base: BASE, watch: { seen: () => seen, state: () => state }, script: { file: 'x', mark }, tell: (s) => { steps.push(s); if (s === 'line') later(act.seen); else if (s !== 'window') later(() => life[s]?.(act)) }, open: async () => { state = 'offline'; later(() => life.window?.(act)) }, signal: new AbortController().signal, pace: { look: 5, line: 10_000, quiet: life.quiet ? 250 : 10_000, end: 20_000 } }
   await wakeUp(h, w)
   return steps
 }

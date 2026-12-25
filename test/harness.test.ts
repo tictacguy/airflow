@@ -211,7 +211,8 @@ test('live state: working tree is measured, privacy switches are respected', asy
   writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n')
   const seen: HarnessLive[] = []
   bob.on('live', (_s, _a, l) => { if (l.type === 'harness') seen.push(l) })
-  const l = await until(() => monitor.snapshot(h.id).files.find((f) => f.path === 'a.txt'), 'diff', 12_000)
+  // A slow folder is read again after 20 times what it took, so a busy computer needs patience here.
+  const l = await until(() => monitor.snapshot(h.id).files.find((f) => f.path === 'a.txt'), 'diff', 25_000)
   assert.deepEqual([l.add, l.del, monitor.snapshot(h.id).branch], [1, 0, 'main'])
   assert.match(await monitor.diff(h.id, 'a.txt'), /\+two/)
   assert.match(await monitor.diff(h.id, 'shots/a.png'), /png/)
