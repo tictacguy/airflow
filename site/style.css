@@ -43,7 +43,7 @@ header nav { display: flex; gap: 30px } header nav a { font-size: 15px; text-dec
 .card figure img { position: absolute; max-width: none }
 .z-permissions img { width: 200%; left: -50%; bottom: 0 } .z-diff img { width: 156%; left: -28%; top: 50%; transform: translateY(-50%) } .z-board img { width: 160%; left: -34%; top: 0 }
 
-.grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px } .grid article { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 28px } .grid h3 { font-size: 20px; letter-spacing: -.02em; margin-bottom: 10px; font-weight: 500 } .grid p { color: var(--mid); font-size: 16px }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px } .grid article { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 28px } .grid h3 { font-size: 20px; letter-spacing: -.02em; margin-bottom: 10px; font-weight: 500 } .grid p { color: var(--mid); font-size: 16px }
 
 .security { padding: 140px 0 } .security dl { display: grid; grid-template-columns: repeat(3, 1fr); margin: 48px 0 32px; border-block: 1px solid var(--line) } .security dl div { padding: 30px 30px 34px } .security dl div:first-child { padding-left: 0 } .security dl div + div { border-left: 1px solid var(--line) } dt { font-size: 20px; font-weight: 500; letter-spacing: -.02em; margin-bottom: 8px } dd { color: var(--mid) }
 

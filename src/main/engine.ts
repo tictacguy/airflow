@@ -1,4 +1,5 @@
 // Spaces, keys and events. Everything the UI and the harnesses do ends up here.
+import { t } from '../shared/i18n.ts'
 import { EventEmitter } from 'node:events'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -17,6 +18,7 @@ interface Events {
   event: [Space, SpaceEvent, boolean]
   live: [string, string, Live]
   local: []
+  replaced: [string]
 }
 const ringContext = (space: string, epoch: number): string => `airflow/ring/v1|${space}|${epoch}`
 
@@ -266,7 +268,7 @@ export class Engine extends EventEmitter<Events> {
     const m = text.match(/^(?:airflow:\/\/(join|add)\/([^/]+)\/|https?:\/\/([^/]+)\/(join|add)\/?#)([A-Za-z0-9_.-]+)$/)
     if (!m) { if (idSchema.safeParse(text).success) return this.startDirect(text); throw new Error('this does not look like an Airflow link') }
     const kind = m[1] ?? m[4], host = m[2] ?? m[3], payload = m[5]
-    if (host !== new URL(this.relay.httpUrl).host) throw new Error(`this link belongs to another relay (${host})`)
+    if (host !== new URL(this.relay.httpUrl).host) throw new Error(t('this link belongs to another relay ({host})', { host }))
     if (kind === 'add') return this.startDirect(payload)
     const [invite, secret] = payload.split('.')
     const { proof, key } = c.inviteKeys(secret ?? '')
@@ -295,9 +297,11 @@ export class Engine extends EventEmitter<Events> {
     await this.publish(id, { type: 'member.remove', user })
     await this.rotate(id)
   }
-  async setRole(id: string, user: string, role: 'admin' | 'member'): Promise<void> {
+  async setRole(id: string, user: string, role: 'admin' | 'moderator' | 'member' | 'guest'): Promise<void> {
+    const was = this.space(id).state.members[user]?.role
     await this.publish(id, { type: 'member.role', user, role })
-    await this.relay.request('admin', { space: id, user, admin: role === 'admin' })
+    // The relay only needs to know who may change the keys.
+    if ((was === 'admin') !== (role === 'admin')) await this.relay.request('admin', { space: id, user, admin: role === 'admin' })
   }
   async leave(id: string): Promise<void> {
     const s = this.space(id)

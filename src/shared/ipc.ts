@@ -1,8 +1,10 @@
+import type { Language } from './i18n.ts'
 import type { HarnessLive, Live, SpaceEvent } from './events.ts'
-export interface LocalHarnessInfo { id: string; name: string; kind: string; dir: string | null; connectedAt: number | null; auto: boolean; strict: boolean }
+export interface LocalHarnessInfo { id: string; name: string; kind: string; dir: string | null; connectedAt: number | null; auto: boolean; strict: boolean; model: string | null; repo: string | null }
 export interface Me {
   id: string; name: string; avatar: string | null; relay: string; contactLink: string; harnesses: LocalHarnessInfo[]
   theme: 'system' | 'light' | 'dark'; notifications: boolean; port: number; hostError: string | null
+  language: Language; /** What the computer speaks, best first. */ languages: string[]; giphy: boolean
   github: boolean; githubApp: boolean; read: Record<string, Record<string, number>>; version: string; platform: string
 }
 export interface SpaceDump { id: string; events: SpaceEvent[]; error: string | null }

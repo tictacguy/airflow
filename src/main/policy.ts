@@ -1,6 +1,6 @@
 // Reads a tool call and says which permissions it needs.
 // This is a guard rail for cooperative agents, not a sandbox: a script can hide anything from a pattern.
-import type { Capability, Policy, Verdict } from '../shared/events.ts'
+import type { Capability, Policy, Step, Verdict } from '../shared/events.ts'
 
 const COMMANDS: [Capability, RegExp][] = [
   ['destructive', /\brm\s+(-\w*[rf]|--(recursive|force))|\bgit\b[^|;&]*(\breset\b[^|;&]*--hard|\bclean\b[^|;&]*-\w*f|\bbranch\b[^|;&]*\s-D|\bpush\b[^|;&]*(--force|\s-f\b|--delete|\s\+\S)|\bcheckout\b[^|;&]*\s--\s|\brestore\b|\bstash\s+(drop|clear))|\b(drop|truncate)\s+(table|database|schema)\b|\bdelete\s+from\b|\bmkfs|\bdd\b[^|;&]*\bof=|\bfind\b[^|;&]*-delete|\bsudo\b|\bdocker\b[^|;&]*(prune|volume\s+rm|down\s[^|;&]*-v)|\bRemove-Item\b|\b(rmdir|del)\s+\/s/i],
@@ -9,15 +9,21 @@ const COMMANDS: [Capability, RegExp][] = [
   ['git', /\bgit\b[^|;&]*\b(commit|merge|rebase|tag|cherry-pick|revert|am|pull|switch|checkout|stash|reset)\b/i],
   ['network', /\b(curl|wget|http|nc|telnet)\s|\b(npm|pnpm|yarn|bun)\s+(i|install|add|ci)\b|\b(pip3?|uv|poetry|brew|apt|apt-get|gem|cargo|go)\s+(pip\s+)?(install|add|get)\b|\b(npx|bunx|uvx)\s|\bgit\b[^|;&]*\b(clone|fetch)\b/i]
 ]
+/** Files that must never travel or show up on a screen by mistake. */
+export const secret = (path: string): boolean => path.split(/[\\/]/).some((p) => p === '.git' || p === '.ssh' || (/^\.env(\.|$)/.test(p) && !p.endsWith('.example')))
 const first = (s: unknown, n = 160): string => String(s ?? '').split('\n')[0].slice(0, n)
 const tail = (p: unknown): string => String(p ?? '').split(/[\\/]/).slice(-2).join('/')
 
 export function classifyCommand(command: string): Capability[] {
   return [...COMMANDS.filter(([, re]) => re.test(command)).map(([k]) => k), 'shell']
 }
-export function classify(tool: string, input: Record<string, unknown>): { needs: Capability[]; label: string; ask: string; detail: string } {
+export function classify(tool: string, input: Record<string, unknown>): { needs: Capability[]; label: string; ask: string; detail: string; kind: Step['kind'] } {
   const r = describeCall(tool, input)
-  return { ...r, ask: r.label.replace(/^(Running|Editing|Reading|Searching) /, (m) => ({ Running: 'Run', Editing: 'Edit', Reading: 'Open', Searching: 'Search' })[m.trim()] + ' ') }
+  return { ...r, kind: KINDS[tool] ?? 'note', ask: r.label.replace(/^(Running|Editing|Writing|Reading|Searching) /, (m) => ({ Writing: 'Write', Running: 'Run', Editing: 'Edit', Reading: 'Open', Searching: 'Search' })[m.trim()] + ' ') }
+}
+const KINDS: Record<string, Step['kind']> = {
+  Bash: 'run', PowerShell: 'run', Monitor: 'run', Edit: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Write: 'create', WebFetch: 'web', WebSearch: 'web',
+  Read: 'read', Grep: 'search', Glob: 'search', Agent: 'delegate', Task: 'delegate'
 }
 function describeCall(tool: string, input: Record<string, unknown>): { needs: Capability[]; label: string; detail: string } {
   switch (tool) {
@@ -25,7 +31,7 @@ function describeCall(tool: string, input: Record<string, unknown>): { needs: Ca
       return { needs: classifyCommand(String(input.command ?? '')), label: `Running ${first(input.command, 80)}`, detail: String(input.command ?? '') }
     case 'Edit': case 'Write': case 'MultiEdit': case 'NotebookEdit': {
       const path = input.file_path ?? input.notebook_path
-      return { needs: ['edit'], label: `Editing ${tail(path)}`, detail: String(path ?? '') }
+      return { needs: ['edit'], label: `${tool === 'Write' ? 'Writing' : 'Editing'} ${tail(path)}`, detail: String(path ?? '') }
     }
     case 'WebFetch': return { needs: ['network'], label: `Reading ${first(input.url, 80)}`, detail: String(input.url ?? '') }
     case 'WebSearch': return { needs: ['network'], label: `Searching ${first(input.query, 80)}`, detail: String(input.query ?? '') }

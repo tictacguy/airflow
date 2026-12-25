@@ -1,11 +1,13 @@
 // Read-only view of a repository. Public ones work without an account, private ones need your token.
 // The token is yours alone: it stays in the vault and is only ever sent to api.github.com.
+import { t } from '../shared/i18n.ts'
 import type { Vault } from './vault.ts'
 
 export interface GhItem { number: number; title: string; url: string; author: string; avatar: string; at: string; state: string; draft: boolean; labels: { name: string; color: string }[]; comments: number }
 export interface GhRun { id: number; name: string; title: string; url: string; branch: string; status: string; conclusion: string | null; at: string; author: string }
 export interface GhRelease { name: string; tag: string; url: string; at: string }
 export interface GhRepo { repo: string; description: string; private: boolean; stars: number; branch: string; pulls: GhItem[]; issues: GhItem[]; runs: GhRun[]; releases: GhRelease[]; fetchedAt: number }
+export interface GhMine { repo: string; private: boolean; description: string; at: string }
 export interface DeviceCode { userCode: string; url: string }
 
 // Public identifier of an OAuth app with device flow enabled. Not a secret. Empty until one is registered.
@@ -34,7 +36,7 @@ export class GitHub {
     if (r.status === 401) throw new Error('GitHub refused the token. Connect your account again in Settings.')
     if ((r.status === 403 || r.status === 429) && r.headers.get('x-ratelimit-remaining') === '0') {
       const at = new Date(Number(r.headers.get('x-ratelimit-reset')) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      throw new Error(`GitHub's hourly limit is used up until ${at}.${token ? '' : ' Connecting your account raises it.'}`)
+      throw new Error(token ? t('GitHub\'s hourly limit is used up until {at}.', { at }) : t('GitHub\'s hourly limit is used up until {at}. Connecting your account raises it.', { at }))
     }
     if (r.status === 404) throw new Error(token ? 'Repository not found, or your token cannot see it.' : 'Repository not found. If it is private, connect GitHub in Settings.')
     if (!r.ok) throw new Error(`GitHub answered ${r.status}`)
@@ -42,6 +44,17 @@ export class GitHub {
     const etag = r.headers.get('etag')
     if (etag) this.etags.set(path, { etag, body })
     return body
+  }
+  /** Your own repositories and those you were invited to, the last ones you worked on first. */
+  async mine(): Promise<GhMine[]> {
+    if (!this.vault.data!.githubToken) return []
+    const out: GhMine[] = []
+    for (let page = 1; page <= 5; page++) {
+      const list = (await this.get(`/user/repos?per_page=100&sort=pushed&page=${page}`)) as unknown as Json[]
+      out.push(...list.map((r) => ({ repo: r.full_name, private: r.private, description: r.description ?? '', at: r.pushed_at ?? r.updated_at })))
+      if (list.length < 100) break
+    }
+    return out
   }
   async load(repo: string, force = false): Promise<GhRepo> {
     if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo)) throw new Error('write it as owner/name')

@@ -1,4 +1,5 @@
 // Harnesses we know by name, and how each one is told about Airflow.
+import { t } from './i18n.ts'
 export interface HarnessKind { kind: string; label: string; group: 'coding' | 'other' }
 const coding: [string, string][] = [
   ['claude-code', 'Claude Code'], ['codex', 'Codex'], ['opencode', 'OpenCode'], ['hermes-agent', 'Hermes'], ['cursor', 'Cursor'], ['goose', 'Goose'],
@@ -21,7 +22,7 @@ export const kindLabel = (kind: string): string => HARNESS_KINDS.find((k) => k.k
 export const enforces = (kind: string): boolean => kind === 'claude-code'
 
 /** The first message for a harness. It is plain text so that any of them understands it. */
-export const HELLO = 'Join Airflow: call get_context, then keep calling wait_for_messages and do what people ask you there.'
+export const HELLO = 'Join Airflow: call wait_for_messages and do what people ask you there. Answer with send_message and wait: true, and keep going until I tell you to stop.'
 
 const pretty = (o: unknown): string => JSON.stringify(o, null, 2)
 export interface Entry { path: string[]; value: unknown; text: string }
@@ -46,9 +47,9 @@ export function entryFor(kind: string, base: string, token: string): Entry | nul
     default: return null
   }
 }
-export function claudeHooks(base: string, token: string, strict: boolean): Record<'PreToolUse' | 'Stop', object> {
+export function claudeHooks(base: string, token: string, strict: boolean): Record<'PreToolUse' | 'Stop' | 'TaskCreated' | 'TaskCompleted', object> {
   const hook = (timeout: number, more: object = {}): object => ({ hooks: [{ type: 'http', url: `${base}/hook`, headers: { Authorization: `Bearer ${token}` }, timeout, ...more }] })
-  return { PreToolUse: hook(3400, strict ? { onFailure: 'block' } : {}), Stop: hook(10) }
+  return { PreToolUse: hook(3400, strict ? { onFailure: 'block' } : {}), Stop: hook(10), TaskCreated: hook(5), TaskCompleted: hook(5) }
 }
 
 export interface SetupStep { title: string; text?: string; note?: string; link?: string }
@@ -61,23 +62,23 @@ const FRAMEWORKS = ['agno', 'autogen', 'crewai', 'dspy', 'google-adk', 'haystack
 /** The same setup done by hand, for harnesses that Airflow cannot edit or when editing did not work. */
 export function guide(kind: string, base: string, token: string, strict: boolean): SetupStep[] {
   const label = kindLabel(kind) === 'Harness' ? 'your agent' : kindLabel(kind), auth = `Bearer ${token}`, url = `${base}/mcp`
-  const last: SetupStep = { title: `Say hi`, note: `Send this to ${label}. It joins the chat and hangs out there until you stop it.`, text: HELLO }
+  const last: SetupStep = { title: t('Say hi'), note: t('Send this to {name}. It joins the chat and hangs out there until you stop it.', { name: label }), text: HELLO }
   if (kind === 'claude-code') return [
-    { title: 'Run this in your project folder', text: `claude mcp add --transport http airflow ${url} --header "Authorization: ${auth}"` },
-    { title: 'Add the permission checks', note: 'Goes in .claude/settings.local.json. If the file is already there, merge the two. Keep it out of git.', text: pretty({ permissions: { allow: ['mcp__airflow'] }, hooks: Object.fromEntries(Object.entries(claudeHooks(base, token, strict)).map(([k, v]) => [k, [v]])) }) }, last]
-  if (kind === 'openclaw') return [{ title: 'Run this in a terminal', text: `openclaw mcp set airflow '${JSON.stringify({ url, transport: 'streamable-http', headers: { Authorization: auth }, requestTimeoutMs: 3_600_000 })}'` }, last]
+    { title: t('Run this in your project folder'), text: `claude mcp add --transport http airflow ${url} --header "Authorization: ${auth}"` },
+    { title: t('Add the permission checks'), note: t('Goes in .claude/settings.local.json. If the file is already there, merge the two. Keep it out of git.'), text: pretty({ permissions: { allow: ['mcp__airflow'] }, hooks: Object.fromEntries(Object.entries(claudeHooks(base, token, strict)).map(([k, v]) => [k, [v]])) }) }, last]
+  if (kind === 'openclaw') return [{ title: t('Run this in a terminal'), text: `openclaw mcp set airflow '${JSON.stringify({ url, transport: 'streamable-http', headers: { Authorization: auth }, requestTimeoutMs: 3_600_000 })}'` }, last]
   const entry = entryFor(kind, base, token)
-  if (entry) return [{ title: `Open the MCP settings of ${label}`, note: 'Look for "MCP servers" in its settings.' }, { title: 'Paste this in and save', text: entry.text }, last]
+  if (entry) return [{ title: t('Open the MCP settings of {name}', { name: label }), note: t('Look for "MCP servers" in its settings.') }, { title: t('Paste this in and save'), text: entry.text }, last]
   if (FRAMEWORKS.includes(kind)) return [
-    { title: `Point the MCP client of ${label} here`, note: 'Pick "streamable HTTP" as the transport.', text: url },
-    { title: 'Add this header', note: 'It is the key of this agent. Load it from your secrets, not from the code.', text: `Authorization: ${auth}` },
-    { title: 'Let it loop', note: 'Your code calls get_context once, then wait_for_messages again and again.', text: HELLO }]
+    { title: t('Point the MCP client of {name} here', { name: label }), note: t('Pick "streamable HTTP" as the transport.'), text: url },
+    { title: t('Add this header'), note: t('It is the key of this agent. Load it from your secrets, not from the code.'), text: `Authorization: ${auth}` },
+    { title: t('Let it loop'), note: t('Your code calls wait_for_messages again and again, and answers with send_message.'), text: HELLO }]
   if (['aider', 'pi', 'gptme'].includes(kind)) return [
-    { title: 'This one talks over plain web requests', note: `${label} can run commands, and that is all it needs. This lists everything it can do here.`, text: `curl -s -H "Authorization: ${auth}" ${base}/api` },
-    { title: 'Tell it how to listen', note: 'Paste this as an instruction.', text: `Join a team chat. First run: curl -s -H "Authorization: ${auth}" -d '{}' ${base}/api/get_context . Then keep running the same command with /api/wait_for_messages, and answer with /api/send_message.` }]
+    { title: t('This one talks over plain web requests'), note: t('{name} can run commands, and that is all it needs. This lists everything it can do here.', { name: label }), text: `curl -s -H "Authorization: ${auth}" ${base}/api` },
+    { title: t('Tell it how to listen'), note: t('Paste this as an instruction.'), text: `Join a team chat. Keep running: curl -s -H "Authorization: ${auth}" -d '{}' ${base}/api/wait_for_messages . Do what the messages ask and answer with /api/send_message, whose JSON fields are text and reply_to.` }]
   return [
-    { title: `Open ${label} and find "MCP servers"`, note: 'Usually in Settings, sometimes under Tools or Integrations. Add a new remote server.', link: DOCS[kind] },
-    { title: 'Paste the address', note: 'If it asks for a type, pick "streamable HTTP".', text: url },
-    { title: 'Add one header', note: 'Name: Authorization. This is the value.', text: auth },
-    { title: 'Or paste it all at once', note: 'If it wants JSON instead of a form.', text: pretty({ mcpServers: { airflow: { url, headers: { Authorization: auth } } } }) }, last]
+    { title: t('Open {name} and find "MCP servers"', { name: label }), note: t('Usually in Settings, sometimes under Tools or Integrations. Add a new remote server.'), link: DOCS[kind] },
+    { title: t('Paste the address'), note: t('If it asks for a type, pick "streamable HTTP".'), text: url },
+    { title: t('Add one header'), note: t('Name: Authorization. This is the value.'), text: auth },
+    { title: t('Or paste it all at once'), note: t('If it wants JSON instead of a form.'), text: pretty({ mcpServers: { airflow: { url, headers: { Authorization: auth } } } }) }, last]
 }

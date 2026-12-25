@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { Check, Copy, Maximize2, Minimize2, X } from 'lucide-react'
 import type { SpaceState } from '../../../shared/reducer.ts'
 import type { HarnessLive } from '../../../shared/events.ts'
+import { t } from '../../../shared/i18n.ts'
 import { act, call, isMine, store, toast } from '../store.ts'
 
 const logos = import.meta.glob<string>('../assets/harness/*.webp', { eager: true, query: '?url', import: 'default' })
@@ -10,6 +11,7 @@ export const Logo = ({ kind, size = 28 }: { kind: string; size?: number }): Reac
   return <span className="logo" style={{ width: size, height: size, borderRadius: size * 0.28, fontSize: size * 0.42 }}>{src ? <img src={src} alt="" width={size} height={size} decoding="async" draggable={false} /> : <b>{kind.slice(0, 1).toUpperCase()}</b>}</span>
 }
 
+export const ROLE: Record<string, string> = { owner: 'Owner', admin: 'Admin', moderator: 'Moderator', member: 'Member', guest: 'Guest' }
 const TINTS = ['#f6c9c9', '#c9dcf6', '#f8dfae', '#cfe8cf', '#dccff3', '#f7cfe3', '#c8e9ea', '#f5d3b8']
 /** A small drawn face, always the same for the same key. */
 export function Face({ id, avatar, size = 28 }: { id: string; avatar?: string | null; size?: number }): ReactNode {
@@ -65,14 +67,14 @@ export const Dot = ({ state }: { state: HarnessLive['state'] | 'pending' | 'done
 )
 
 /** `size` fixes the height too, so that a window with tabs or steps stays still while its content changes. */
-export function Dialog({ title, onClose, children, size = '', nav, foot }: { title: ReactNode; onClose: () => void; children: ReactNode; size?: '' | 'wide' | 'steps' | 'tabs'; nav?: ReactNode; foot?: ReactNode }): ReactNode {
+export function Dialog({ title, onClose, children, size = '', nav, foot }: { title: ReactNode; onClose: () => void; children: ReactNode; size?: '' | 'wide' | 'steps' | 'tabs' | 'view'; nav?: ReactNode; foot?: ReactNode }): ReactNode {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => { ref.current?.showModal() }, [])
   return (
     <dialog ref={ref} className={size} aria-label={typeof title === 'string' ? title : undefined} onCancel={(e) => { e.preventDefault(); e.stopPropagation(); onClose() }} onMouseDown={(e) => { if (e.target === ref.current) onClose() }}>
       {nav && <nav className="tabnav">{nav}</nav>}
       <div className="sheet">
-        <header><h2>{title}</h2><button className="icon" aria-label="Close" title="Close" onClick={onClose}><X size={17} /></button></header>
+        <header><h2>{title}</h2><button className="icon" aria-label={t('Close')} title={t('Close')} onClick={onClose}><X size={17} /></button></header>
         <div className="body">{children}</div>
         {foot && <footer>{foot}</footer>}
       </div>
@@ -80,7 +82,7 @@ export function Dialog({ title, onClose, children, size = '', nav, foot }: { tit
   )
 }
 export function Tabs<T extends string>({ value, tabs, onChange }: { value: T; tabs: readonly (readonly [T, string, ReactNode])[]; onChange: (v: T) => void }): ReactNode {
-  return <div role="tablist" aria-orientation="vertical">{tabs.map(([k, label, icon]) => <button key={k} role="tab" aria-selected={k === value} onClick={() => onChange(k)}>{icon}<span>{label}</span></button>)}</div>
+  return <div role="tablist" aria-orientation="vertical">{tabs.map(([k, label, icon]) => <button key={k} role="tab" aria-selected={k === value} onClick={() => onChange(k)}>{icon}<span>{t(label)}</span></button>)}</div>
 }
 export const Field = ({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }): ReactNode => (
   <label className="field"><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>
@@ -91,9 +93,9 @@ export function Choice<T extends string>({ value, options, onChange, disabled, l
 export const Switch = ({ on, onChange, label, hint, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; hint?: string; disabled?: boolean }): ReactNode => (
   <label className="switch"><span>{label}{hint && <small>{hint}</small>}</span><input type="checkbox" role="switch" checked={on} disabled={disabled} onChange={(e) => onChange(e.target.checked)} /></label>
 )
-export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }): ReactNode {
+export function CopyButton({ text, label = t('Copy') }: { text: string; label?: string }): ReactNode {
   const [done, setDone] = useState(false)
-  return <button type="button" className="ghost" onClick={() => { void navigator.clipboard.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500) }) }}>{done ? <Check size={14} /> : <Copy size={14} />}{done ? 'Copied' : label}</button>
+  return <button type="button" className="ghost" onClick={() => { void navigator.clipboard.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500) }) }}>{done ? <Check size={14} /> : <Copy size={14} />}{done ? t('Copied') : label}</button>
 }
 /** Small button with a pending state, for actions that go through the relay. */
 export function Button({ run, children, kind = '', disabled }: { run: () => Promise<unknown>; children: ReactNode; kind?: string; disabled?: boolean }): ReactNode {
@@ -101,9 +103,9 @@ export function Button({ run, children, kind = '', disabled }: { run: () => Prom
   return <button type="button" className={`button ${kind}`} disabled={busy || disabled} onClick={() => { setBusy(true); void act(run()).finally(() => setBusy(false)) }}>{children}</button>
 }
 /** Code stays on its line and ends with an ellipsis. When something is hidden there is always a way to see all of it. */
-export function CodeBox({ text, copy = true, children, limit = 12 }: { text: string; copy?: boolean; children?: ReactNode; limit?: number }): ReactNode {
+export function CodeBox({ text, copy = true, children, limit = 12, open: whole }: { text: string; copy?: boolean; children?: ReactNode; limit?: number; /** Shown in full from the start. */ open?: boolean }): ReactNode {
   const ref = useRef<HTMLPreElement>(null)
-  const [open, setOpen] = useState(false), [cut, setCut] = useState(false)
+  const [open, setOpen] = useState(!!whole), [cut, setCut] = useState(false)
   useLayoutEffect(() => {
     const el = ref.current!
     const look = (): void => { if (!open) setCut(el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) }
@@ -113,7 +115,7 @@ export function CodeBox({ text, copy = true, children, limit = 12 }: { text: str
   }, [text, open])
   return (
     <div className={`codebox ${open ? 'open' : ''}`}><pre ref={ref} tabIndex={open ? 0 : undefined} style={open ? undefined : { maxHeight: `${limit * 1.55 + 1.6}em` }}>{children ?? text}</pre>
-      {(cut || open || copy) && <div className="codebar">{(cut || open) && <button type="button" className="ghost" onClick={() => setOpen(!open)}>{open ? <Minimize2 size={13} /> : <Maximize2 size={13} />}{open ? 'Fold it' : 'Show it all'}</button>}{copy && <CopyButton text={text} />}</div>}</div>
+      {(cut || open || copy) && <div className="codebar">{!whole && (cut || open) && <button type="button" className="ghost" onClick={() => setOpen(!open)}>{open ? <Minimize2 size={13} /> : <Maximize2 size={13} />}{open ? t('Fold it') : t('Show it all')}</button>}{copy && <CopyButton text={text} />}</div>}</div>
   )
 }
 export const CopyLine = ({ text }: { text: string }): ReactNode => <div className="copyline"><code title={text}>{text}</code><CopyButton text={text} /></div>
