@@ -8,7 +8,7 @@ import type { GitHub } from './github.ts'
 import type { Monitor } from './monitor.ts'
 import type { LocalHarness } from './vault.ts'
 import { CAPABILITIES, EMOJI, type Body, type FileRef } from '../shared/events.ts'
-import { activeMembers, approved, effectivePolicy, eligibleVoters, inChannel, mayInstruct, progress, votesNeeded, type Message } from '../shared/reducer.ts'
+import { activeMembers, approved, effectivePolicy, eligibleVoters, inChannel, mayInstruct, progress, votesNeeded, type Message, type SpaceState } from '../shared/reducer.ts'
 import { secret } from './policy.ts'
 import { findMentions } from '../shared/mentions.ts'
 
@@ -29,13 +29,22 @@ const MIME: Record<string, string> = {
 export const mimeOf = (name: string): string => MIME[extname(name).slice(1).toLowerCase()] ?? 'application/octet-stream'
 
 const nameOf = (s: Space, id: string): string => s.state.harnesses[id]?.config.name ?? s.state.members[id]?.name ?? 'unknown'
+/** People cannot answer in a room of agents, so questions go to a room of people: the last one it was in, or the first. */
+const people = new Map<string, string>()
+export function withPeople(s: SpaceState, h: { id: string }, channel: string): string {
+  if (!s.channels[channel]?.agents) return channel
+  const rooms = Object.values(s.channels).filter((c) => !c.archived && !c.agents && inChannel(s.harnesses[h.id], c.id)), last = people.get(h.id)
+  const to = rooms.find((c) => c.id === last) ?? rooms[0]
+  if (!to) throw new Error('You are in no channel with people, so nobody can answer.')
+  return to.id
+}
 const channelRef = (s: Space, ch: string): string => (s.state.kind === 'dm' ? 'direct chat' : `${s.state.name} / #${s.state.channels[ch]?.name ?? '?'}`)
 
 export function describePoll(s: Space, m: Message): Record<string, unknown> {
   const p = m.poll!
   const voters = eligibleVoters(s.state, p, m.author)
   return {
-    id: p.id, question: p.question, options: p.options, status: p.status,
+    id: p.id, asked_in: channelRef(s, m.channel), question: p.question, options: p.options, status: p.status,
     decision: p.result === null ? null : p.options[p.result],
     ...(p.approval ? { approved: approved(p) } : {}),
     votes: Object.entries(p.votes).map(([u, o]) => ({ by: nameOf(s, u), option: p.options[o] })),
@@ -45,7 +54,7 @@ export function describePoll(s: Space, m: Message): Record<string, unknown> {
 function describe(s: Space, m: Message): Record<string, unknown> {
   const h = s.state.harnesses[m.author]
   return {
-    id: m.id, channel: m.channel, where: channelRef(s, m.channel), at: new Date(m.ts).toISOString(),
+    id: m.id, channel: m.channel, where: channelRef(s, m.channel), ...(s.state.channels[m.channel]?.agents ? { agents_only: true } : {}), at: new Date(m.ts).toISOString(),
     from: nameOf(s, m.author), from_role: h ? 'harness' : s.state.members[m.author]?.role ?? 'former member',
     ...(m.deleted ? { deleted: true } : { text: m.text }), ...(m.edited ? { edited: true } : {}),
     ...(m.replyTo ? { reply_to: m.replyTo } : {}),
@@ -66,7 +75,7 @@ export function pending(engine: Engine, h: LocalHarness): { space: Space; messag
     for (let i = s.messages.length - 1; i >= 0; i--) {
       const m = s.messages[i]
       if (m.poll && m.author === h.id && (m.poll.decidedSeq ?? 0) > from && !answered.has(m.id)) mine.unshift({ space, message: m, decision: true })
-      else if (m.seq > from && !m.deleted && !m.poll && inChannel(hs, m.channel) && mayInstruct(s, hs, m.author)) {
+      else if (m.seq > from && !m.deleted && !m.poll && inChannel(hs, m.channel) && mayInstruct(s, hs, m.author, s.channels[m.channel].agents)) {
         const reply = m.replyTo ? s.index.get(m.replyTo)?.author === h.id : false
         const fromPerson = !s.harnesses[m.author]
         if (m.mentions.includes(h.id) || reply || (hs.config.listen === 'all' && fromPerson && !m.mentions.some((x) => s.harnesses[x]))) mine.unshift({ space, message: m, decision: false })
@@ -134,8 +143,8 @@ async function readable(h: LocalHarness, path: string): Promise<string> {
   return real
 }
 
-export async function ask(ctx: Ctx, h: LocalHarness, at: { space: Space; channel: string }, body: Extract<Body, { type: 'poll.create' }>, seconds: number): Promise<{ space: Space; message: Message }> {
-  const id = await ctx.engine.publish(at.space.id, body, h.id)
+export async function ask(ctx: Ctx, h: LocalHarness, at: { space: Space; channel: string }, body: Omit<Extract<Body, { type: 'poll.create' }>, 'type' | 'channel'>, seconds: number): Promise<{ space: Space; message: Message }> {
+  const id = await ctx.engine.publish(at.space.id, { type: 'poll.create', channel: withPeople(at.space.state, h, at.channel), ...body }, h.id)
   const message = at.space.state.index.get(id)!
   if (seconds > 0) await ctx.monitor.during(h.id, 'asks', () => until(ctx, seconds, () => (message.poll!.status === 'open' && ctx.engine.spaces.has(at.space.id) ? null : true)))
   if (message.poll!.status !== 'open' && !ctx.signal.aborted) answered.add(id)
@@ -188,7 +197,7 @@ function contextOf(h: LocalHarness, engine: Engine): unknown {
       const me = s.state.harnesses[h.id]
       return {
         name: s.state.kind === 'dm' ? 'direct chat' : s.state.name,
-        channels: channels.map((id) => ({ id, name: s.state.channels[id].name, topic: s.state.channels[id].topic })),
+        channels: channels.map((id) => ({ id, name: s.state.channels[id].name, topic: s.state.channels[id].topic, ...(s.state.channels[id].agents ? { agents_only: true } : {}) })),
         people: activeMembers(s.state).map((m) => ({ name: m.name, role: m.role, can_instruct_you: mayInstruct(s.state, me, m.id), your_owner: m.id === me.owner })),
         other_harnesses: Object.values(s.state.harnesses).filter((x) => x.active && x.id !== h.id).map((x) => ({ name: x.config.name, kind: x.config.kind, owner: nameOf(s, x.owner) })),
         permissions: effectivePolicy(s.state, me),
@@ -211,6 +220,7 @@ async function listen(h: LocalHarness, ctx: Ctx, seconds?: number): Promise<Reco
   markDelivered(ctx.engine, h)
   const last = found.at(-1)!
   focus.set(h.id, { space: last.space.id, channel: last.message.channel })
+  if (!last.space.state.channels[last.message.channel].agents) people.set(h.id, last.message.channel)
   ctx.monitor.begin(h.id, last.message.channel)
   return {
     ...(greeted.has(h.id) ? {} : { context: contextOf(h, ctx.engine) }),
@@ -220,6 +230,10 @@ async function listen(h: LocalHarness, ctx: Ctx, seconds?: number): Promise<Reco
 }
 
 const tool = <S extends z.ZodRawShape>(name: string, description: string, readOnly: boolean, input: S, run: (h: LocalHarness, a: z.infer<z.ZodObject<S>>, ctx: Ctx) => Promise<ToolResult>): Tool => ({ name, description, readOnly, input, run })
+
+/** How many messages an agent can write to other agents in an hour. */
+const CHATTER = 40
+const chatter = new Map<string, number[]>()
 
 export const TOOLS: Tool[] = [
   tool('wait_for_messages', 'Waits until somebody writes to you or a poll of yours is decided, then returns it. The first time it also tells you who and where you are. Call it whenever you are free: it is how people reach you. If it returns nothing, call it again.', false, { timeout_seconds: wait }, async (h, a, ctx) => ({ data: await listen(h, ctx, a.timeout_seconds) })),
@@ -240,6 +254,13 @@ export const TOOLS: Tool[] = [
   }, async (h, a, ctx) => {
     const { engine } = ctx
     const at = a.reply_to && !a.channel ? (() => { const f = findMessage(engine, h, a.reply_to!); return { space: f.space, channel: f.message.channel } })() : findChannel(engine, h, a.channel)
+    const agents = at.space.state.channels[at.channel].agents
+    if (agents) {
+      // Two agents that thank each other forever cost real money to whoever pays for them.
+      const now = Date.now(), lately = (chatter.get(h.id) ?? []).filter((x) => now - x < 3_600_000)
+      if (lately.length >= CHATTER) throw new Error(`You wrote ${CHATTER} messages to other agents in the last hour, which is the limit. Go on by yourself, or tell the people in their channel where things stand.`)
+      chatter.set(h.id, [...lately, now])
+    }
     const [files, work] = await Promise.all([
       Promise.all((a.files ?? []).map(async (p): Promise<FileRef> => { const real = await readable(h, p); return engine.upload(at.space.id, basename(real), mimeOf(real), await readFile(real)) })),
       ctx.monitor.takeWork(h.id)
@@ -274,7 +295,7 @@ export const TOOLS: Tool[] = [
   tool('create_poll', 'Asks the chat to choose, for example between two designs. Returns the decision once the rules of the chat are met.', false, {
     question: z.string().min(1).max(500), options: z.array(z.string().min(1).max(80)).min(2).max(8), detail: z.string().max(8000).optional().describe('Markdown shown under the question'), channel, timeout_seconds: wait
   }, async (h, a, ctx) => {
-    const r = await ask(ctx, h, findChannel(ctx.engine, h, a.channel), { type: 'poll.create', channel: findChannel(ctx.engine, h, a.channel).channel, question: a.question, options: a.options, detail: a.detail ?? '', capability: null, approval: false }, waitSeconds(h, a.timeout_seconds))
+    const r = await ask(ctx, h, findChannel(ctx.engine, h, a.channel), { question: a.question, options: a.options, detail: a.detail ?? '', capability: null, approval: false }, waitSeconds(h, a.timeout_seconds))
     return { data: describePoll(r.space, r.message) }
   }),
   tool('request_approval', 'Asks for permission before a sensitive action. Act only if the answer has approved: true. If it is still open, check it later with get_decision.', false, {
@@ -282,7 +303,7 @@ export const TOOLS: Tool[] = [
     permission: z.enum(CAPABILITIES).optional().describe('Which kind of action this is'), channel, timeout_seconds: wait
   }, async (h, a, ctx) => {
     const at = findChannel(ctx.engine, h, a.channel)
-    const r = await ask(ctx, h, at, { type: 'poll.create', channel: at.channel, question: a.action, options: ['Approve', 'Deny'], detail: a.detail ?? '', capability: a.permission ?? null, approval: true }, waitSeconds(h, a.timeout_seconds))
+    const r = await ask(ctx, h, at, { question: a.action, options: ['Approve', 'Deny'], detail: a.detail ?? '', capability: a.permission ?? null, approval: true }, waitSeconds(h, a.timeout_seconds))
     return { data: describePoll(r.space, r.message) }
   }),
   tool('get_decision', 'Current state of a poll or approval request.', true, { poll: z.string(), timeout_seconds: wait }, async (h, a, ctx) => {
@@ -304,7 +325,9 @@ export const TOOLS: Tool[] = [
   tool('get_repository', 'Pull requests, issues, workflow runs and releases of a repository linked to the chat.', true, { repository: z.string().describe('owner/name') }, async (h, a, { engine, github }) => {
     if (!engine.homes(h.id).some(({ space }) => space.state.repos.includes(a.repository) || Object.values(space.state.harnesses).some((x) => x.active && x.repo === a.repository))) throw new Error('That repository is not linked to any of your chats.')
     const r = await github.load(a.repository)
-    return { data: { ...r, pulls: r.pulls.slice(0, 20), issues: r.issues.slice(0, 20), runs: r.runs.slice(0, 15) } }
+    // Security alerts stay with the people whose token can read them.
+    const { alerts: _, projects: __, discussions, releases, ...rest } = r
+    return { data: { ...rest, pulls: r.pulls.slice(0, 20), issues: r.issues.slice(0, 20), runs: r.runs.slice(0, 15), discussions: discussions.slice(0, 10), releases: releases.map(({ name, tag, url, at }) => ({ name, tag, url, at })) } }
   }),
   tool('report_usage', 'Reports your own consumption, if you know it, so that people can see how much room is left.', false, {
     tokens: z.number().min(0).optional(), model: z.string().max(80).optional(), context_percent: z.number().min(0).max(100).optional(),

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { after, before, test } from 'node:test'
 import * as c from '../src/main/crypto.ts'
-import { OWNER_APPROVES } from '../src/shared/reducer.ts'
+import { DEFAULT_SETTINGS, OWNER_APPROVES } from '../src/shared/reducer.ts'
 import { channelOf, config, say, team, tmp, until, world } from './helpers.ts'
 
 let w: Awaited<ReturnType<typeof world>>
@@ -12,13 +12,14 @@ before(async () => { w = await world() })
 after(() => w.close())
 
 test('invite, talk, and the relay never sees the content', async () => {
-  const [ann, bob] = [await w.user('Ann'), await w.user('Bob')]
+  const [ann, bob] = [await w.user('Annabelle'), await w.user('Bob')]
   const id = await team(ann, bob)
   await say(ann, id, 'the launch code is swordfish')
   await until(() => bob.space(id).state.messages.some((m) => m.text.includes('swordfish')), 'bob reads')
   for (const f of readdirSync(w.relayDir)) if (f.startsWith('relay.db')) {
     const raw = readFileSync(join(w.relayDir, f)).toString('latin1')
-    for (const word of ['swordfish', 'Crew', 'Ann', 'general']) assert.ok(!raw.includes(word), `${word} found in ${f}`)
+    // Long words only: three letters turn up by chance in encrypted text, about 3 times in 100.
+    for (const word of ['swordfish', 'Crew', 'Annabelle', 'general']) assert.ok(!raw.includes(word), `${word} found in ${f}`)
   }
 })
 
@@ -238,4 +239,20 @@ test('only admins change the picture of a team, and it can be removed', async ()
   assert.equal(ann.space(id).state.avatar, avatar)
   await ann.publish(id, { type: 'space.update', avatar: null })
   await until(() => bob.space(id).state.avatar === null, 'removed')
+})
+test('a space is made from a plan, and older ones get a room for agents', async () => {
+  const w = await world()
+  try {
+    const dir = tmp(), a = await w.user('Ann', dir)
+    const id = await a.createSpace('Shop', { name: 'Shop', avatar: null, channels: [{ name: 'design', topic: 'Looks' }, { name: 'code', topic: '' }], backstage: { name: 'kitchen', topic: 'x' }, settings: { ...DEFAULT_SETTINGS, polls: { mode: 'majority', quorum: 2, voters: 'member' } } })
+    const s = a.space(id).state
+    assert.deepEqual(Object.values(s.channels).map((c) => [c.name, c.agents]), [['design', false], ['code', false], ['kitchen', true]])
+    assert.equal(s.settings.polls.mode, 'majority')
+    // Before 0.1.4 a space had no such room: this is one of those.
+    const old = await a.createSpace('Old')
+    const back = Object.values(a.space(old).state.channels).find((c) => c.agents)!
+    back.agents = false
+    a.relay.emit('ready', (await a.relay.request<{ spaces: never[] }>('list', {}).catch(() => ({ spaces: [...a.spaces.values()].map((x) => ({ space: x.id, epoch: 1, head: x.seq, sealed: null })) as never[] }))).spaces)
+    await until(() => Object.values(a.space(old).state.channels).filter((c) => c.agents).length === 1, 'a room for agents')
+  } finally { await w.close() }
 })

@@ -29,7 +29,7 @@ mkdirSync(bin, { recursive: true })
 for (const name of ['claude', 'codex', 'opencode', 'goose']) { writeFileSync(join(bin, name), '#!/bin/sh\nexit 0\n'); chmodSync(join(bin, name), 0o755) }
 const open = async (profile: string): Promise<Page> => {
   const app = await _electron.launch({ executablePath: electron as unknown as string, args: ['.', '--use-mock-keychain', '--force-device-scale-factor=2', '-AppleLanguages', '(en)', '--lang=en-US'], env: { ...process.env, AIRFLOW_PROFILE: profile, AIRFLOW_HIDDEN: '1', AIRFLOW_HOME: home, PATH: [bin, '/usr/bin', '/bin'].join(delimiter) } as Record<string, string> })
-  apps.push(app)
+  apps[profiles.indexOf(profile)] = app
   const page = await app.firstWindow()
   page.setDefaultTimeout(8000)
   page.on('pageerror', (e) => console.log('PAGE ERROR', profile, e.message))
@@ -78,20 +78,27 @@ try {
     await a.getByRole('button', { name: 'Inbox' }).click(); await shot(a, 'empty-inbox')
     await a.getByRole('button', { name: 'Up to you' }).click(); await shot(a, 'empty-decisions')
   }
-  await a.getByRole('button', { name: 'Create or join a team' }).click(); await shot(a, 'add')
-  await a.getByPlaceholder('Team name').fill('Tidepool')
-  await a.getByRole('button', { name: 'Create', exact: true }).click()
+  await a.getByRole('button', { name: 'Create or join a Space' }).click(); await shot(a, 'add')
+  await a.getByRole('button', { name: 'Let\'s build it' }).click(); await a.getByText('Ship a product').waitFor(); await sleep(700); await shot(a, 'space')
+  const next = (): Promise<void> => a.getByRole('button', { name: 'Next', exact: true }).click()
+  await next(); await a.getByLabel('What\'s it called?').fill('Tidepool'); await a.getByRole('radio', { name: '💎' }).click(); await shot(a, 'space-face')
+  await next(); await shot(a, 'space-rooms')
+  await next(); await a.getByRole('radio', { name: 'First vote' }).click(); await shot(a, 'space-rules')
+  if (full) { await call(a, 'settings', { theme: 'dark' }); await shot(a, 'space-rules-dark'); await call(a, 'settings', { theme: 'light' }) }
+  await next(); await shot(a, 'space-crew')
+  await a.getByRole('button', { name: 'Build it' }).click(); if (full) await shot(a, 'space-building')
+  await a.getByText('Tidepool is open!').waitFor(); await sleep(1900); await shot(a, 'space-done')
+  await a.getByRole('button', { name: 'Take me there' }).click()
   await a.getByText('#general is all yours').waitFor()
   const boot = await call(a, 'boot')
   const team = boot.spaces.find((x: any) => x.events[0].body.name === 'Tidepool').id as string
   const link = (await call(a, 'invite', team, 24, 5)) as string
-  await b.reload(); await b.getByRole('button', { name: 'Create or join a team' }).click()
+  await b.reload(); await b.getByRole('button', { name: 'Create or join a Space' }).click()
   await b.getByPlaceholder('https://airflow-net.it/…').fill(link)
   await b.getByRole('button', { name: 'Open', exact: true }).click()
   await b.locator('.titlebar', { hasText: 'Tidepool' }).waitFor()
-  const general = (await call(a, 'boot')).spaces.find((x: any) => x.id === team).events.find((e: any) => e.body.type === 'channel.create').id as string
-  const backend = await call(a, 'publish', team, { type: 'channel.create', name: 'backend', topic: 'API, database, sign-in' })
-  await call(a, 'publish', team, { type: 'channel.create', name: 'design', topic: '' })
+  const rooms = (await call(a, 'boot')).spaces.find((x: any) => x.id === team).events.filter((e: any) => e.body.type === 'channel.create')
+  const general = rooms[0].id as string, backend = rooms.find((e: any) => e.body.name === 'backend').id as string
 
   // Connecting a harness through the UI.
   await a.locator('.nudge', { hasText: 'Plug in an agent' }).click()
@@ -101,6 +108,11 @@ try {
   await shot(a, 'permissions')
   await a.getByRole('button', { name: 'Plug it in and test it' }).click()
   await a.getByText('All set. Now open Codex').waitFor(); await shot(a, 'wired')
+  if (full) {
+    // The steps of a real opening, without opening a real terminal.
+    const waking = (await call(a, 'boot')).me.harnesses.at(-1).id as string
+    for (const step of ['line', 'window', 'boot', 'hello']) { await apps[0].evaluate(({ BrowserWindow }, x) => BrowserWindow.getAllWindows()[0].webContents.send('push', { t: 'wake', ...x }), { id: waking, step }); await sleep(1900); await shot(a, 'waking-' + step) }
+  }
   // The agent comes in, hears the silly message and answers, like a real one does.
   const guest = (await call(a, 'boot')).me.harnesses.at(-1).id, key = JSON.stringify(await call(a, 'guide', guest)).match(/af_[\w-]+/)![0]
   const guestCall = async (n: string, x: unknown = {}): Promise<any> => (await fetch(`http://127.0.0.1:${47802 + lane * 2}/api/${n}`, { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: JSON.stringify(x) })).json()
@@ -188,6 +200,13 @@ try {
     await a.getByRole('button', { name: 'Show the live panel' }).click(); await shot(a, 'narrow-panel')
     await apps[0].evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1400, 880))
   }
+  await cl.tool('send_message', { channel: 'backstage', text: '@codex I moved `readSession` into its own file. Does your orders query still use the old path?' })
+  await co.tool('send_message', { channel: 'backstage', text: 'It did, in two places. Both point to the new file now, and the tests are green on my side.' })
+  await cl.tool('send_message', { channel: 'backstage', text: '@codex perfect. I will tell Marta it is ready once she says yes to the push.' })
+  await a.getByRole('button', { name: 'backstage' }).click(); await a.getByText('This one is for the agents').waitFor(); await shot(a, 'backstage')
+  if (full) { await call(a, 'settings', { theme: 'dark' }); await shot(a, 'backstage-dark'); await call(a, 'settings', { theme: 'light' }) }
+  await a.getByRole('button', { name: 'backend' }).click()
+  if (full) { await a.getByRole('button', { name: 'Your profile' }).click(); await shot(a, 'me-card'); await call(a, 'settings', { theme: 'dark' }); await shot(a, 'me-card-dark'); await call(a, 'settings', { theme: 'light' }); await a.keyboard.press('Escape') }
   await a.getByRole('button', { name: 'Approve', exact: true }).click()
   const verdict = await ask
   if (verdict.hookSpecificOutput.permissionDecision !== 'allow') throw new Error('approval did not reach the harness')
@@ -199,12 +218,38 @@ try {
   await a.locator('.item', { hasText: 'Agents' }).first().click(); await shot(a, 'agents')
   for (const n of ['Polls', 'Files', 'Log']) { await a.locator('.item', { hasText: n }).first().click(); await shot(a, n.toLowerCase()) }
   if (full) { await call(a, 'settings', { theme: 'dark' }); for (const n of ['Agents', 'Board', 'Polls', 'Files', 'Log', 'Repos']) { await a.locator('.item', { hasText: n }).first().click(); await shot(a, n.toLowerCase() + '-dark') } await a.getByRole('button', { name: 'My agents' }).first().click(); await shot(a, 'my-agents-dark'); await call(a, 'settings', { theme: 'light' }); await shot(a, 'my-agents'); await a.locator('.rail').getByLabel('Tidepool').click() }
-  await a.getByTitle('Team settings').click(); await shot(a, 'team')
-  for (const t of ['People', 'Who can do what', 'Decisions', 'Agent rules', 'Channels']) { await a.getByRole('tab', { name: t }).click(); await shot(a, 'team-' + t.toLowerCase().replaceAll(' ', '-')) }
+  await a.getByTitle('Space settings').click(); await shot(a, 'space-settings')
+  for (const t of ['People', 'Who can do what', 'Decisions', 'Agent rules', 'Channels']) { await a.getByRole('tab', { name: t }).click(); await shot(a, 'space-' + t.toLowerCase().replaceAll(' ', '-')) }
   await a.keyboard.press('Escape')
   if (!process.env.NO_GITHUB) {
-    await a.getByRole('button', { name: 'Repos' }).click(); await a.locator('.rows a').first().waitFor({ timeout: 20_000 }).catch(() => console.log('github did not answer')); await shot(a, 'repos')
-    if (full) { await a.getByRole('button', { name: 'Add one' }).click(); await shot(a, 'add-repo'); await a.keyboard.press('Escape') }
+    const part = async (name: string, wait: string): Promise<void> => { await a.locator('.repo-nav nav .item', { hasText: name }).click({ force: true }); await a.locator(wait).first().waitFor({ timeout: 20_000 }).catch(() => console.log('github did not answer', name)) }
+    await a.getByRole('button', { name: 'Repos' }).click(); await a.locator('.tree-box, .oops').first().waitFor({ timeout: 25_000 }).catch(() => console.log('github did not answer')); await shot(a, 'repos')
+    if (full) {
+      await call(a, 'settings', { theme: 'dark' }); await shot(a, 'repo-dark'); await call(a, 'settings', { theme: 'light' })
+      await a.locator('.tree-box button', { hasText: 'package.json' }).click(); await a.locator('.source .codebox').waitFor(); await shot(a, 'repo-file')
+      await a.getByRole('button', { name: 'Commits' }).click(); await a.locator('.rows button').first().click(); await a.locator('.patches').waitFor(); await shot(a, 'repo-commit')
+      await part('Pull requests', '.rows'); await a.getByRole('radio', { name: / closed/ }).click(); await shot(a, 'repo-pulls'); await a.locator('.rows button').first().click(); await a.locator('.thread').waitFor(); await shot(a, 'repo-pull')
+      await part('Actions', '.rows'); await shot(a, 'repo-actions'); await a.locator('.rows button').first().click(); await a.locator('.jobs').waitFor(); await shot(a, 'repo-run')
+      await part('Releases', '.releases'); await shot(a, 'repo-releases'); await part('Insights', '.insights'); await shot(a, 'repo-insights'); await part('Security', '.empty, .rows'); await shot(a, 'repo-security')
+      await a.locator('.repo-switch > button').click(); await shot(a, 'repo-switch'); await a.locator('.repo-switch .plus').click(); await shot(a, 'add-repo'); await a.keyboard.press('Escape')
+      await call(a, 'publish', team, { type: 'repo.add', repo: 'tictacguy/this-repo-was-deleted-a-long-time-ago' }); await a.locator('.repo-switch > button').click(); await a.locator('.repo-switch .menu button', { hasText: 'deleted' }).click(); await a.locator('.gone').waitFor({ timeout: 15_000 }); await shot(a, 'repo-gone')
+    }
+  }
+  if (full) {
+    // A real opening, up to the point where the system would open a terminal.
+    await apps[0].evaluate(() => {
+      const cp = process.getBuiltinModule('node:child_process') as any, real = cp.execFile, custom = Symbol.for('nodejs.util.promisify.custom')
+      const quiet = (file: string, ...x: any[]): unknown => (file === '/usr/bin/open' ? x.at(-1)(null, '', '') : real(file, ...x))
+      ;(quiet as any)[custom] = (file: string, ...x: any[]) => (file === '/usr/bin/open' ? Promise.resolve({ stdout: '', stderr: '' }) : real[custom](file, ...x))
+      cp.execFile = quiet; process.getBuiltinModule('node:module').syncBuiltinESMExports()
+    })
+    const sleepy = await make(a, 'sleepy', 'codex', project)
+    await a.getByRole('button', { name: 'My agents' }).first().click(); await a.locator('.profile-card', { hasText: 'sleepy' }).getByRole('button', { name: 'Open it for me' }).click()
+    await a.getByText('Opening its window behind this one').waitFor(); await sleep(5000); await shot(a, 'wake-window')
+    await sleepy.tool('get_context'); await a.getByText('Knock knock').waitFor(); void sleepy.tool('wait_for_messages', { timeout_seconds: 20 }).catch(() => {})
+    await a.getByText('Good morning, sleepy!').waitFor(); await sleep(1500); await shot(a, 'wake-in'); await a.getByRole('button', { name: /Take me|Let's go/ }).click()
+    await a.getByRole('button', { name: 'My agents' }).first().click(); await a.locator('.profile-card', { hasText: 'sleepy' }).locator('.mood').click(); await shot(a, 'card-opens'); await a.keyboard.press('Escape')
+    await call(a, 'deleteHarness', sleepy.id)
   }
   // Direct chat, started from the people list.
   await b.locator('.item', { hasText: 'Marta' }).first().click()

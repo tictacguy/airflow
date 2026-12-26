@@ -1,4 +1,4 @@
-// Three ways of looking back at a team: every poll, every file, and everything that happened.
+// Three ways of looking back at a Space: every poll, every file, and everything that happened.
 import { useState, type ReactNode } from 'react'
 import { Bot, Download, KanbanSquare, MessageCircle, Search, Settings2, UserRound, Vote } from 'lucide-react'
 import type { Change, FileRef, SpaceEvent } from '../../../shared/events.ts'
@@ -23,7 +23,7 @@ export function Polls({ s }: { s: SpaceState }): ReactNode {
       {all.length > 0 && <><select aria-label={t('Who asked')} value={who} onChange={(e) => setWho(e.target.value)}><option value="">{t('Everybody')}</option>{authors.map((a) => <option key={a} value={a}>{nameIn(s, a)}</option>)}</select>
         <Choice label={t('Kind')} value={kind} options={[['all', t('All')], ['polls', t('Polls')], ['asks', t('Permissions')]]} onChange={setKind} /><Choice label={t('State')} value={show} options={[['all', t('All')], ['open', t('Still open')], ['done', t('Decided')]]} onChange={setShow} /></>}</header>
       {list.length > 0 && <div className="poll-wall">{list.map((m) => <article key={m.id}><button className="from" onClick={() => jumpTo(s.id, m)}><Avatar s={s} id={m.author} size={26} /><b>{nameIn(s, m.author)}</b><small>{where(s, m)} · {ago(m.ts)}</small></button><PollCard s={s} m={m} /></article>)}</div>}
-      {!list.length && <Empty art={<Scene name="vote" width={270} />} title={all.length ? t('Nothing matches') : t('No polls yet')}><p>{all.length ? t('Try other filters.') : t('When somebody asks the team to choose, or an agent needs a yes, you find it here forever.')}</p></Empty>}</div>
+      {!list.length && <Empty art={<Scene name="vote" width={270} />} title={all.length ? t('Nothing matches') : t('No polls yet')}><p>{all.length ? t('Try other filters.') : t('When somebody asks everybody to choose, or an agent needs a yes, you find it here forever.')}</p></Empty>}</div>
   )
 }
 
@@ -66,8 +66,8 @@ function tell(s: SpaceState, e: SpaceEvent): { kind: Kind; text: string; more?: 
   const talk = agent ? 'agents' as const : 'talk' as const
   const about = (id: string): string => { const m = s.index.get(id); return m && !m.deleted ? gist(m.text) : '' }
   switch (b.type) {
-    case 'space.create': return { kind: 'rules', text: t('started this team') }
-    case 'space.update': return { kind: 'rules', text: b.settings && !b.name ? t('changed the team rules') : t('changed the team settings') }
+    case 'space.create': return { kind: 'rules', text: t('started this Space') }
+    case 'space.update': return { kind: 'rules', text: b.settings && !b.name ? t('changed the rules of the Space') : t('changed the settings of the Space') }
     case 'member.join': return { kind: 'people', text: t('joined') }
     case 'member.update': return { kind: 'people', text: t('changed name or picture') }
     case 'member.leave': return { kind: 'people', text: t('left') }

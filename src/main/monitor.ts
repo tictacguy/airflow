@@ -1,4 +1,4 @@
-// What each of your harnesses is doing: state, working tree, usage. Shared with a team only if you chose to.
+// What each of your harnesses is doing: state, working tree, usage. Shared with a Space only if you chose to.
 import { execFile } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { lstat, open, readFile, realpath, stat } from 'node:fs/promises'
@@ -56,6 +56,8 @@ export class Monitor {
     return r
   }
   snapshot(id: string): HarnessLive { return this.rt(id).live }
+  /** When it last talked to us since the app was opened. Zero if it never did. */
+  seen(id: string): number { return this.rt(id).seen }
   touch(id: string): void {
     const r = this.rt(id)
     const wasOffline = r.live.state === 'offline'
@@ -161,7 +163,7 @@ export class Monitor {
       }
     } finally { this.busy = false }
   }
-  /** The team sees which repository an agent is on, if its owner shares what it does. */
+  /** The Space sees which repository an agent is on, if its owner shares what it does. */
   private async readRepo(h: LocalHarness): Promise<void> {
     const repo = repoOf(await git(h.dir!, 'remote', 'get-url', 'origin').catch(() => ''))
     if (h.repo !== repo) { h.repo = repo; this.engine.vault.save(); this.engine.emit('local') }

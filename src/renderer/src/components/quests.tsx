@@ -2,12 +2,12 @@ import type { ReactNode } from 'react'
 import { AtSign, Camera, Check, Plug, UserPlus, X } from 'lucide-react'
 import { activeMembers, type SpaceState } from '../../../shared/reducer.ts'
 import { t } from '../../../shared/i18n.ts'
-import { agentsOf, isMine, openChannel, pref, setPref, show, store, teamsOf, useStore } from '../store.ts'
+import { agentsOf, isMine, openChannel, pref, setPref, show, store, spacesOf, useStore } from '../store.ts'
 
 /** First things to do. Each one is ticked by what really happened, not by a click here. */
 export function Quests({ onInvite, onPicture }: { onInvite: (s: SpaceState) => void; onPicture: (s: SpaceState) => void }): ReactNode {
   const { me, spaces } = useStore()
-  const teams = teamsOf(), home = teams.find((s) => s.owner === me!.id)
+  const teams = spacesOf(), home = teams.find((s) => s.owner === me!.id)
   if (!home || pref('quests-hidden', false)) return null
   const agent = agentsOf(home).find((h) => isMine(h.owner))
   const list = [

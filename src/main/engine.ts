@@ -6,8 +6,8 @@ import { join } from 'node:path'
 import * as c from './crypto.ts'
 import { RelayClient, type RelayStatus, type SpaceInfo } from './relay-client.ts'
 import type { LocalHarness, Vault } from './vault.ts'
-import { bodySchema, id as idSchema, liveSchema, type Body, type FileRef, type HarnessConfig, type Live, type SpaceEvent } from '../shared/events.ts'
-import { activeMembers, apply, atLeast, emptySpace, inChannel, type SpaceState } from '../shared/reducer.ts'
+import { bodySchema, id as idSchema, liveSchema, type Body, type FileRef, type HarnessConfig, type Live, type SpaceEvent, type SpacePlan } from '../shared/events.ts'
+import { activeMembers, apply, atLeast, backstages, emptySpace, inChannel, type SpaceState } from '../shared/reducer.ts'
 
 interface Envelope { seq: number; epoch: number; data: string }
 export interface Space { id: string; state: SpaceState; events: SpaceEvent[]; ring: string[]; seq: number; error: string | null; busy: Promise<void> }
@@ -20,6 +20,8 @@ interface Events {
   local: []
   replaced: [string]
 }
+/** The room where agents talk to each other. Every space has one. */
+const backstage = (): { name: string; topic: string } => ({ name: 'backstage', topic: t('Agents sort things out with each other in here') })
 const ringContext = (space: string, epoch: number): string => `airflow/ring/v1|${space}|${epoch}`
 
 export class Engine extends EventEmitter<Events> {
@@ -31,6 +33,8 @@ export class Engine extends EventEmitter<Events> {
   private dropped = new Map<string, string>()
   private cache: string
   private homing = false
+  /** Spaces that are still being put together. */
+  private making = new Set<string>()
 
   constructor(vault: Vault) {
     super()
@@ -141,13 +145,18 @@ export class Engine extends EventEmitter<Events> {
     await Promise.all(list.map(async (i) => { const s = this.takeKeys(i); if (s) await this.sync(s) }))
     this.emit('local')
     await this.ensureHome().catch(() => {})
+    for (const s of this.spaces.values()) await this.ensureBackstage(s).catch(() => {})
   }
-  /** Everybody has a team of their own from the first minute, so there is always somewhere to work alone. */
+  /** Spaces made before agents had a room of their own get one, from their owner. */
+  private async ensureBackstage(s: Space): Promise<void> {
+    if (!this.making.has(s.id) && s.state.kind === 'team' && s.state.owner === this.me.id && Object.keys(s.state.channels).length && !backstages(s.state).length) await this.publish(s.id, { type: 'channel.create', ...backstage(), agents: true })
+  }
+  /** Everybody has a space of their own from the first minute, so there is always somewhere to work alone. */
   private async ensureHome(): Promise<void> {
     // A space that could not be read yet may well be the one we look for.
     if (this.homing || [...this.spaces.values()].some((s) => !s.state.owner || (s.state.kind === 'team' && s.state.owner === this.me.id))) return
     this.homing = true
-    try { await this.createTeam(`${this.data.name.trim().split(/\s+/)[0].slice(0, 60)}'s Hangar`) } finally { this.homing = false }
+    try { await this.createSpace(`${this.data.name.trim().split(/\s+/)[0].slice(0, 60)}'s Hangar`) } finally { this.homing = false }
   }
   private onPush(m: Record<string, unknown>): void {
     if (m.t === 'space' || m.t === 'rotated') {
@@ -225,21 +234,26 @@ export class Engine extends EventEmitter<Events> {
 
   // --- spaces --------------------------------------------------------------
 
-  private async create(kind: 'team' | 'dm', name: string, peer?: { id: string; boxKey: string }): Promise<string> {
+  private async create(kind: 'team' | 'dm', name: string, peer?: { id: string; boxKey: string }, plan?: SpacePlan): Promise<string> {
     const id = c.newId()
     const ring = [c.newKey()]
     const sealed: Record<string, string> = { [this.me.id]: c.seal(this.me.boxKey, JSON.stringify(ring), ringContext(id, 1)) }
     if (peer) sealed[peer.id] = c.seal(peer.boxKey, JSON.stringify(ring), ringContext(id, 1))
     const body = bodySchema.parse({ type: 'space.create', kind, name, peers: peer ? [this.me.id, peer.id] : [] })
     const data = c.sealEvent(ring[0], this.me, id, 1, { id: c.newId(), ts: Date.now(), body })
-    await this.relay.request('create', { space: id, sealed, equals: kind === 'dm', data })
-    const s = this.takeKeys({ space: id, epoch: 1, head: 1, sealed: null }, ring)!
-    await this.sync(s)
-    await this.join(id)
-    await this.publish(id, { type: 'channel.create', name: kind === 'dm' ? 'direct' : 'general', topic: '' })
+    this.making.add(id)
+    try {
+      await this.relay.request('create', { space: id, sealed, equals: kind === 'dm', data })
+      const s = this.takeKeys({ space: id, epoch: 1, head: 1, sealed: null }, ring)!
+      await this.sync(s)
+      await this.join(id)
+      for (const x of plan?.channels ?? [{ name: kind === 'dm' ? 'direct' : 'general', topic: '' }]) await this.publish(id, { type: 'channel.create', name: x.name, topic: x.topic })
+      if (kind === 'team') await this.publish(id, { type: 'channel.create', ...(plan?.backstage ?? backstage()), agents: true })
+      if (plan?.settings || plan?.avatar) await this.publish(id, { type: 'space.update', ...(plan.avatar ? { avatar: plan.avatar } : {}), ...(plan.settings ? { settings: plan.settings } : {}) })
+    } finally { this.making.delete(id) }
     return id
   }
-  createTeam(name: string): Promise<string> { return this.create('team', name) }
+  createSpace(name: string, plan?: SpacePlan): Promise<string> { return this.create('team', name, undefined, plan) }
   async startDirect(user: string): Promise<string> {
     if (user === this.me.id) throw new Error('that is your own code')
     const known = [...this.spaces.values()].find((s) => s.state.kind === 'dm' && s.state.peers.includes(user))

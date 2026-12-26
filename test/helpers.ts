@@ -47,7 +47,7 @@ export const channelOf = (e: Engine, id: string): string => Object.keys(e.space(
 export const say = (e: Engine, space: string, text: string, mentions: string[] = []): Promise<string> =>
   e.publish(space, { type: 'message.send', channel: channelOf(e, space), text, mentions, replyTo: null, files: [] })
 export async function team(a: Engine, ...others: Engine[]): Promise<string> {
-  const id = await a.createTeam('Crew')
+  const id = await a.createSpace('Crew')
   for (const o of others) await o.openLink(await a.createInvite(id, 1, 5))
   await until(() => [a, ...others].every((e) => Object.values(e.space(id).state.members).filter((m) => m.active).length === others.length + 1), 'everyone in')
   return id

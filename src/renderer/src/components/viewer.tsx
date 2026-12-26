@@ -59,6 +59,8 @@ function Page({ html }: { html: string }): ReactNode {
   useEffect(() => { void act(call<string>('page', html)).then((u) => { if (u) setSrc(u) }) }, [html])
   return src ? <iframe className="page-frame" src={src} sandbox="allow-scripts" title={t('Preview')} referrerPolicy="no-referrer" /> : <span className="loading center" />
 }
+/** A document, on paper. */
+export const Doc = ({ text, small }: { text: string; small?: boolean }): ReactNode => <article className={`md ${small ? 'note-doc' : 'paper-doc'}`}><Markdown remarkPlugins={[remarkGfm]} components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>, img: ({ alt }) => <em>{alt}</em>, pre: ({ children }) => <pre className="plain-pre">{children}</pre> }}>{text.replace(/^---\n[\s\S]*?\n---\n/, '').replace(/<!--[\s\S]*?-->/g, '').replace(/<\/?(?:p|div|img|a|br|h[1-6]|picture|source|sub|sup|details|summary|kbd|table|tr|td|th|tbody|thead|b|i|em|strong|span|center)\b[^>]*>/gi, '')}</Markdown></article>
 export function Viewer({ v, onClose }: { v: Viewing; onClose: () => void }): ReactNode {
   const sort = sortOf(v.name), ref = 'ref' in v ? v.ref : null
   const [text, setText] = useState<string | null>(null), [problem, setProblem] = useState(''), [source, setSource] = useState(false)
@@ -76,7 +78,7 @@ export function Viewer({ v, onClose }: { v: Viewing; onClose: () => void }): Rea
       {problem ? <p className="alert">{t(problem)}</p> : picture ? <Picture f={ref} /> : text === null ? <span className="loading center" />
         : source || !both ? <CodeBox text={text} open>{text.slice(0, 400_000)}</CodeBox>
           : sort === 'page' ? <Page html={text} />
-            : sort === 'doc' ? <article className="md paper-doc"><Markdown remarkPlugins={[remarkGfm]} components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>, img: ({ alt }) => <em>{alt}</em>, pre: ({ children }) => <pre className="plain-pre">{children}</pre> }}>{text.replace(/^---\n[\s\S]*?\n---\n/, '')}</Markdown></article>
+            : sort === 'doc' ? <Doc text={text} />
               : <div className="table-wrap"><table>{cells(text, extOf(v.name) === 'tsv' ? '\t' : text.split('\n')[0].includes(';') && !text.split('\n')[0].includes(',') ? ';' : ',').map((r, i) => <tr key={i}>{r.map((c, k) => (i ? <td key={k}>{c}</td> : <th key={k}>{c}</th>))}</tr>)}</table></div>}
     </Dialog>
   )

@@ -102,8 +102,9 @@ function setJson(text: string, path: Path, value: unknown): string {
 }
 const tomlBlock = /^\[mcp_servers\.airflow(\.[^\]]*)?\][^\n]*\n?(?:(?!\s*\[)[^\n]*\n?)*/gm
 
+const SPARE = 'airflow-chat'
 /** Adds (or, with null, removes) the entry in one file. */
-function edit(m: Machine, kind: string, file: string, entry: ReturnType<typeof entryFor> | null): void {
+function edit(m: Machine, kind: string, file: string, entry: ReturnType<typeof entryFor> | null, moved = false): void {
   const path = entryFor(kind, '', '')!.path
   if (kind === 'continue') { if (entry) write(m, file, entry.text); else rmSync(file, { force: true }); return }
   if (!entry && !existsSync(file)) return
@@ -113,7 +114,12 @@ function edit(m: Machine, kind: string, file: string, entry: ReturnType<typeof e
   } else if (file.endsWith('.yaml')) {
     const doc = parseDocument(read(file))
     if (doc.errors.length) throw new Error(t('{file} has a typo in it, so I left it alone. Fix it and try again.', { file: name(m, file) }))
-    if (entry) doc.setIn(path, doc.createNode(entry.value)); else if (doc.hasIn(path)) doc.deleteIn(path); else return
+    const spare = kind === 'hermes-agent' ? [path[0], SPARE] : null, had = [path, ...(spare ? [spare] : [])].filter((p) => doc.hasIn(p))
+    if (!entry && !had.length) return
+    // Hermes only notices that a name is new, so its entry can move between two names.
+    const to = entry && spare && moved ? (doc.hasIn(path) ? spare : path) : had[0] ?? path
+    for (const p of had) if (!entry || p !== to) doc.deleteIn(p)
+    if (entry) doc.setIn(to, doc.createNode(entry.value))
     write(m, file, doc.toString({ lineWidth: 0 }))
   } else {
     const { text, data } = readJson(m, file)
@@ -221,6 +227,13 @@ export async function disconnect(m: Machine, h: LocalHarness): Promise<void> {
   }
   for (const f of places(m, h.kind, h.dir)) if (read(f).includes(h.token)) edit(m, h.kind, f, null)
 }
+/** Hermes keeps a service running all day, and every window it opens uses the connections of that service. */
+export function serviceOf(m: Machine, h: Pick<LocalHarness, 'kind' | 'auto'>): boolean {
+  if (h.kind !== 'hermes-agent' || !h.auto) return false
+  try { process.kill(Number(JSON.parse(read(join(m.home, '.hermes/gateway.pid'))).pid), 0); return true } catch { return false }
+}
+/** Makes that service connect again: it does so within a minute when it finds an entry with a name it does not know. */
+export function newLine(m: Machine, h: LocalHarness, base: string): void { for (const f of target(m, h)) edit(m, h.kind, f, entryFor(h.kind, base, h.token), true) }
 /** After an update: the checks of an agent that Airflow set up are written again, in case there are new ones. */
 export function refresh(m: Machine, h: LocalHarness, base: string): void {
   if (h.kind === 'claude-code' && h.auto && h.dir && read(join(h.dir, CLAUDE_FILE)).includes(h.token)) claudeFile(m, h.dir, base, h.token, !!h.strict, true)
@@ -239,17 +252,18 @@ export async function models(m: Machine, h: LocalHarness): Promise<string[] | nu
 }
 const quote = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`
 /** A script that opens the harness in a terminal, and the same thing as a line to paste. It is the harness that runs, in its own window: Airflow only opens the door. */
-export function starter(m: Machine, h: LocalHarness): { file: string; pasted: boolean; line: string } | null {
+export function starter(m: Machine, h: LocalHarness): { file: string; mark: string; pasted: boolean; line: string } | null {
   const way = WAYS[h.kind], bin = way?.bin && which(m, way.bin)
   if (!way || !bin || (m.platform !== 'darwin' && !windows(m))) return null
   const args = [...(h.model && way.model ? way.model(h.model) : []), ...(way.args?.(HELLO) ?? [])], dir = h.dir && existsSync(h.dir) ? h.dir : m.home
   const folder = join(m.data, 'start'); mkdirSync(folder, { recursive: true, mode: 0o700 })
-  const file = join(folder, h.id + (windows(m) ? '.cmd' : '.command'))
+  // The script notes when it starts and when the agent closes, so that the app can say so.
+  const file = join(folder, h.id + (windows(m) ? '.cmd' : '.command')), mark = join(folder, h.id + '.txt')
   // cmd expands % and reads quotes in its own way, so a folder that contains them is refused.
-  if (windows(m) && /["%\r\n]/.test(dir + bin + (h.model ?? ''))) return null
+  if (windows(m) && /["%\r\n]/.test(dir + bin + mark + (h.model ?? ''))) return null
   writeFileSync(file, windows(m)
-    ? `@echo off\r\ncd /d "${dir}"\r\ncall "${bin}" ${args.map((a) => `"${a}"`).join(' ')}\r\n`
-    : `#!/bin/sh\ncd ${quote(dir)} || exit 1\nclear\nexec ${[bin, ...args].map(quote).join(' ')}\n`, { mode: 0o700 })
+    ? `@echo off\r\ncd /d "${dir}"\r\n>"${mark}" echo open\r\ncall "${bin}" ${args.map((a) => `"${a}"`).join(' ')}\r\n>"${mark}" echo closed\r\n`
+    : `#!/bin/sh\ncd ${quote(dir)} || exit 1\nclear\necho open > ${quote(mark)}\n${[bin, ...args].map(quote).join(' ')}\necho closed > ${quote(mark)}\n`, { mode: 0o700 })
   chmodSync(file, 0o700)
-  return { file, pasted: !way.args, line: windows(m) ? `cd /d "${dir}" && ${way.bin} ${args.map((a) => (/^[\w.:/-]+$/.test(a) ? a : `"${a}"`)).join(' ')}` : `cd ${quote(dir)} && ${[way.bin!, ...args].map((a) => (/^[\w.:/-]+$/.test(a) ? a : quote(a))).join(' ')}` }
+  return { file, mark, pasted: !way.args, line: windows(m) ? `cd /d "${dir}" && ${way.bin} ${args.map((a) => (/^[\w.:/-]+$/.test(a) ? a : `"${a}"`)).join(' ')}` : `cd ${quote(dir)} && ${[way.bin!, ...args].map((a) => (/^[\w.:/-]+$/.test(a) ? a : quote(a))).join(' ')}` }
 }

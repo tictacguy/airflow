@@ -211,7 +211,8 @@ test('live state: working tree is measured, privacy switches are respected', asy
   writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n')
   const seen: HarnessLive[] = []
   bob.on('live', (_s, _a, l) => { if (l.type === 'harness') seen.push(l) })
-  const l = await until(() => monitor.snapshot(h.id).files.find((f) => f.path === 'a.txt'), 'diff', 12_000)
+  // A slow folder is read again after 20 times what it took, so a busy computer needs patience here.
+  const l = await until(() => monitor.snapshot(h.id).files.find((f) => f.path === 'a.txt'), 'diff', 25_000)
   assert.deepEqual([l.add, l.del, monitor.snapshot(h.id).branch], [1, 0, 'main'])
   assert.match(await monitor.diff(h.id, 'a.txt'), /\+two/)
   assert.match(await monitor.diff(h.id, 'shots/a.png'), /png/)
@@ -244,4 +245,37 @@ test('command classification', () => {
 test('codex rate limits', () => {
   assert.deepEqual(codexUsage(JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 900 }, last_token_usage: { total_tokens: 50 }, model_context_window: 200 }, rate_limits: { primary: { used_percent: 12, window_minutes: 300, resets_at: 10 }, secondary: { used_percent: 40, window_minutes: 10080 } } } }))!.limits,
     [{ label: '5h', used: 12, resetsAt: 10_000 }, { label: '7d', used: 40, resetsAt: null }])
+})
+test('agents talk in their own room, and people are asked where they can answer', async () => {
+  const s = (): typeof ann.space extends (...a: any[]) => infer R ? R : never => ann.space(id)
+  const back = Object.values(s().state.channels).find((c) => c.agents)!, general = Object.values(s().state.channels).find((c) => !c.agents)!
+  assert.equal(back.name, 'backstage')
+  const say = (who: Engine, author: string, channel: string, text: string, mentions: string[] = []): Promise<string> => who.publish(id, { type: 'message.send', channel, text, mentions, replyTo: null, files: [] }, author)
+  await assert.rejects(say(ann, ann.me.id, back.id, 'hi'), /not allowed/, 'people only read')
+  await assert.rejects(ann.publish(id, { type: 'channel.update', channel: back.id, archived: true }), /has to stay/)
+  const other = bob.createHarness('codex', 'codex', null)
+  await bob.attach(id, other.id, config('codex', { kind: 'codex' }))
+  const c = await connect(), wait = (seconds: number): Promise<any> => call(c, 'wait_for_messages', { timeout_seconds: seconds })
+  await wait(0)
+  await until(() => ann.space(id).state.harnesses[other.id], 'the other agent')
+  await say(bob, other.id, general.id, '@claude in public', [h.id])
+  await until(() => s().state.messages.some((m) => m.text === '@claude in public'), 'public message')
+  assert.equal((await wait(0)).messages.length, 0, 'in a channel of people another agent is not heard')
+  await say(bob, other.id, back.id, '@claude who takes the tests?', [h.id])
+  const got = (await wait(5)).messages
+  assert.deepEqual([got.length, got[0].agents_only, got[0].from_role], [1, true, 'harness'])
+  await call(c, 'send_message', { text: 'me' })
+  assert.equal(s().state.messages.at(-1)!.channel, back.id, 'the answer stays between agents')
+  await call(c, 'create_poll', { question: 'Ship it?', options: ['Yes', 'No'], timeout_seconds: 0 })
+  assert.equal(s().state.messages.at(-1)!.channel, general.id, 'a poll goes where people are')
+  await assert.rejects(ann.publish(id, { type: 'poll.create', channel: back.id, question: 'x', options: ['a', 'b'], detail: '', capability: null, approval: false }, h.id), /not allowed/)
+  // An agent that is only backstage cannot ask anybody: what needs a yes is refused.
+  await ann.attach(id, h.id, config('claude', { channels: [back.id] }))
+  const refused = await hook('Bash', { command: 'npm publish' })
+  assert.equal(refused.hookSpecificOutput.permissionDecision, 'deny')
+  await ann.attach(id, h.id, config('claude'))
+  for (let i = 0; i < 39; i++) await call(c, 'send_message', { text: `n ${i}`, channel: back.id })
+  await assert.rejects(call(c, 'send_message', { text: 'one more', channel: back.id }), /limit/)
+  await call(c, 'send_message', { text: 'done', channel: general.id })
+  await bob.deleteHarness(other.id)
 })

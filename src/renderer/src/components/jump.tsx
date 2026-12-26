@@ -1,16 +1,16 @@
 // Command+K: type two letters and be there.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Files, FolderGit2, Hash, Inbox, KanbanSquare, Moon, Plug, ScrollText, Search, Settings, UserPlus, Vote } from 'lucide-react'
+import { Bot, Files, FolderGit2, Hash, Inbox, KanbanSquare, Moon, Plug, ScrollText, Search, Settings, UserPlus, Vote } from 'lucide-react'
 import { t } from '../../../shared/i18n.ts'
-import { act, agentsOf, call, channelsOf, go, moodOf, nameIn, openChannel, peerOf, show, spaceName, store, teamsOf } from '../store.ts'
+import { act, agentsOf, call, channelsOf, go, moodOf, nameIn, openChannel, peerOf, show, spaceName, store, spacesOf } from '../store.ts'
 import { Avatar, Dot, Logo, TeamMark } from './ui.tsx'
 import { wake } from './harness.tsx'
 
 interface Spot { key: string; icon: ReactNode; title: string; where: string; go: () => void }
 function spots(): Spot[] {
-  const teams = teamsOf(), dark = document.documentElement.dataset.theme === 'dark'
+  const teams = spacesOf(), dark = document.documentElement.dataset.theme === 'dark'
   return [
-    ...teams.flatMap((s) => channelsOf(s).map((c) => ({ key: c.id, icon: <Hash size={18} />, title: c.name, where: s.name, go: () => openChannel(s.id, c.id) }))),
+    ...teams.flatMap((s) => channelsOf(s).map((c) => ({ key: c.id, icon: c.agents ? <Bot size={18} /> : <Hash size={18} />, title: c.name, where: s.name, go: () => openChannel(s.id, c.id) }))),
     ...[...store.spaces.values()].filter((s) => s.kind === 'dm').map((s) => ({ key: s.id, icon: <Avatar s={s} id={peerOf(s)} size={24} />, title: spaceName(s), where: t('Chat'), go: () => openChannel(s.id, null) })),
     ...teams.flatMap((s) => agentsOf(s).map((h) => ({ key: s.id + h.id, icon: <Logo kind={h.config.kind} size={24} />, title: h.config.name, where: `${moodOf(h.id).label}, ${h.owner === store.me!.id ? '' : `${nameIn(s, h.owner)}, `}${s.name}`, go: () => go({ at: 'space', space: s.id, tab: 'harnesses', channel: null }) }))),
     ...store.me!.harnesses.filter((h) => moodOf(h.id).state === 'offline').map((h) => ({ key: 'wake' + h.id, icon: <Dot state="offline" />, title: t('Wake up {name}', { name: h.name }), where: t('Action'), go: () => void act(wake(h.id, h.kind)) })),
@@ -20,11 +20,11 @@ function spots(): Spot[] {
       { key: s.id + 'polls', icon: <Vote size={18} />, title: t('Polls'), where: s.name, go: () => go({ at: 'space' as const, space: s.id, tab: 'polls' as const, channel: null }) },
       { key: s.id + 'files', icon: <Files size={18} />, title: t('Files'), where: s.name, go: () => go({ at: 'space' as const, space: s.id, tab: 'files' as const, channel: null }) },
       { key: s.id + 'log', icon: <ScrollText size={18} />, title: t('Log'), where: s.name, go: () => go({ at: 'space' as const, space: s.id, tab: 'log' as const, channel: null }) },
-      { key: s.id + 'team', icon: <TeamMark name={s.name} id={s.id} avatar={s.avatar} size={24} />, title: s.name, where: t('Team'), go: () => openChannel(s.id, null) }
+      { key: s.id + 'team', icon: <TeamMark name={s.name} id={s.id} avatar={s.avatar} size={24} />, title: s.name, where: t('Space'), go: () => openChannel(s.id, null) }
     ]),
     { key: 'inbox', icon: <Inbox size={18} />, title: t('Inbox'), where: t('All your chats'), go: () => go({ at: 'inbox', filter: 'all', open: null }) },
     { key: 'plug', icon: <Plug size={18} />, title: t('Plug in an agent'), where: t('Action'), go: () => show({ connect: { space: null } }) },
-    { key: 'add', icon: <UserPlus size={18} />, title: t('Add friends or a team'), where: t('Action'), go: () => show({ add: true }) },
+    { key: 'add', icon: <UserPlus size={18} />, title: t('Add friends or a Space'), where: t('Action'), go: () => show({ add: true }) },
     { key: 'theme', icon: <Moon size={18} />, title: dark ? t('Lights on') : t('Lights off'), where: t('Action'), go: () => void act(call('settings', { theme: dark ? 'light' : 'dark' })) },
     { key: 'settings', icon: <Settings size={18} />, title: t('Settings'), where: t('Action'), go: () => show({ settings: true }) }
   ]
