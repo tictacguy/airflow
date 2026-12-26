@@ -84,7 +84,29 @@
     <a href="https://github.com/tictacguy/airflow/releases/latest/download/Airflow-win-x64.exe"><svg><use href="#windows"/></svg><strong>Windows</strong><span>64-bit, installer</span></a>
     <a href="https://github.com/tictacguy/airflow/releases"><svg><use href="#github"/></svg><strong>GitHub</strong><span>All files and checksums</span></a>
   </div>
-  <p>The app is not signed with a paid certificate. On macOS, open it once, then press <strong>Open Anyway</strong> in System Settings, Privacy &amp; Security. On Windows, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+  <p>macOS and Windows stop the first launch, because the app is not signed with a paid certificate. <a href="#first-launch">It takes a minute to allow it</a>, and your data stays where it is.</p>
+</section>
+
+<section class="first" id="first-launch">
+  <h2>The first launch <span>macOS blocks apps it does not know. Three steps allow this one.</span></h2>
+  <ol>
+    <li>
+      <div class="art" aria-hidden="true"><div class="alert"><svg><use href="#logo"/></svg><b>“Airflow” Not Opened</b><small>Apple could not verify “Airflow” is free of malware.</small><i class="on">Done</i><i>Move to Trash</i></div></div>
+      <h3>Open it, then press Done</h3>
+      <p>Drag Airflow to Applications and open it. When the warning appears, press <strong>Done</strong>, not Move to Trash.</p>
+    </li>
+    <li>
+      <div class="art" aria-hidden="true"><div class="pane"><b>Privacy &amp; Security</b><small>Security</small><div><span>“Airflow” was blocked to protect your Mac.</span><i class="on">Open Anyway</i></div></div></div>
+      <h3>Press Open Anyway</h3>
+      <p>Go to System Settings, <strong>Privacy &amp; Security</strong>, and scroll down to Security. The button stays there for about an hour after the warning.</p>
+    </li>
+    <li>
+      <div class="art" aria-hidden="true"><div class="alert"><svg><use href="#logo"/></svg><b>Open “Airflow”?</b><small>Enter your password to allow this.</small><i class="on">Open Anyway</i><i>Cancel</i></div></div>
+      <h3>Confirm</h3>
+      <p>Press <strong>Open Anyway</strong> once more and enter the password of your Mac. If it also asks about <strong>Airflow Safe Storage</strong>, choose Always Allow: your key is kept there.</p>
+    </li>
+  </ol>
+  <p><svg><use href="#windows"/></svg><span><strong>On Windows</strong>, if SmartScreen appears, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</span></p>
 </section>
 </main>
 
@@ -95,5 +117,6 @@
   <small>MIT license. Product names and logos belong to their owners. Not related to Apache Airflow.</small>
   <div class="word" aria-hidden="true">Airflow</div>
 </footer>
+<script>for (const a of document.querySelectorAll('.download [href$=".dmg"], .download [href$=".exe"]')) a.addEventListener('click', () => setTimeout(() => document.getElementById('first-launch').scrollIntoView(), 400))</script>
 </body>
 </html>

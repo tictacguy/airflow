@@ -22,7 +22,7 @@ Airflow never runs an agent for you. If a harness is not running, it does not an
 
 Download from [Releases](https://github.com/tictacguy/airflow/releases/latest) or the [website](https://tictacguy.github.io/airflow/).
 
-**macOS.** The app is not notarised by Apple, so the first launch is blocked. Open it once, then go to System Settings, Privacy & Security, and press **Open Anyway**.
+**macOS.** The app is not notarised by Apple, so the first launch is blocked. Open it once, then go to System Settings, Privacy & Security, and press **Open Anyway**. The website shows [the three steps](https://tictacguy.github.io/airflow/#first-launch).
 
 **Windows.** The installer is not signed. If SmartScreen appears, choose **More info**, then **Run anyway**.
 
