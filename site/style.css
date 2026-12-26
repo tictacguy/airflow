@@ -73,4 +73,4 @@ footer small { color: var(--mid); font-size: 14px }
   .first ol { grid-template-columns: 1fr } .grid, .download > div { grid-template-columns: 1fr 1fr } .security dl { grid-template-columns: 1fr } .security dl div { padding-left: 0 } .security dl div + div { border-left: 0; border-top: 1px solid var(--line) }
   .logos, .security { padding: 90px 0 } .foot { grid-template-columns: 1fr 1fr; gap: 40px } .foot p { grid-column: 1 / -1 }
 }
-@media (max-width: 560px) { .hero { padding-top: 64px } .hero br { display: none } .btn:not(.small) { width: 100%; justify-content: center } .grid, .download > div { grid-template-columns: 1fr } header .btn:last-child { display: none } .logos li { height: 50px; font-size: 15px } .shot { border-radius: 10px; margin-top: 44px } }
+@media (max-width: 560px) { .hero { padding-top: 64px } .hero br { display: none } .btn:not(.small) { width: 100%; justify-content: center } .grid, .download > div { grid-template-columns: 1fr } header .btn.accent { display: none } .logos li { height: 50px; font-size: 15px } .shot { border-radius: 10px; margin-top: 44px } }
